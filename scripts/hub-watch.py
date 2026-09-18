@@ -14,6 +14,13 @@ only thing that proves it did is the plugin appearing in the Hub's own index:
 which is a JSON map of plugin slug to install count. Being in it means the
 plugin is installable right now, and the number is how many people have it.
 
+It also watches a PR on any other repo, which is the same job minus the Hub
+half: a contribution to somebody else's plugin has the review to wait on but
+no Hub listing to reach. Set "repo" and "watch_hub": false in .hubwatch.json
+and the Hub checks are skipped. Waiting on a maintainer's reply is exactly the
+case where a poll beats checking by hand, because the reply may take weeks and
+checking costs attention every time.
+
 Usage:
     hub-watch.py --init            write .hubwatch.json from this repo + gh
     hub-watch.py                   poll; notify and print only on a change
@@ -23,6 +30,14 @@ Usage:
 Reads .hubwatch.json in the repo root; writes .hubwatch.state.json beside it
 (gitignored). First real run is silent: it records a baseline so a backlog of
 existing bot comments does not fire as if it were new.
+
+.hubwatch.json keys:
+    slug          plugin slug, used for the Hub index lookup
+    display_name  what the notification calls it
+    pr            PR number to watch, or null
+    author        your login; your own comments are not news
+    repo          owner/name the PR lives on (default runelite/plugin-hub)
+    watch_hub     false to skip the Hub index entirely (default true)
 """
 
 import json
@@ -39,6 +54,7 @@ CONFIG_PATH = os.path.join(ROOT, ".hubwatch.json")
 STATE_PATH = os.path.join(ROOT, ".hubwatch.state.json")
 
 HUB_REPO = "runelite/plugin-hub"
+DEFAULT_REPO = HUB_REPO
 VERSION_URL = f"https://raw.githubusercontent.com/{HUB_REPO}/master/runelite.version"
 INDEX_URL = "https://api.runelite.net/runelite-{version}/pluginhub"
 
@@ -134,7 +150,8 @@ def do_init():
             except Exception:
                 pass
 
-    config = {"slug": slug, "display_name": display, "pr": pr, "author": me}
+    config = {"slug": slug, "display_name": display, "pr": pr, "author": me,
+              "repo": DEFAULT_REPO, "watch_hub": True}
     with open(CONFIG_PATH, "w") as handle:
         json.dump(config, handle, indent=2)
         handle.write("\n")
@@ -166,10 +183,10 @@ def hub_status(slug):
     return slug in index, index.get(slug), version
 
 
-def pr_status(pr, author):
+def pr_status(pr, author, repo=DEFAULT_REPO):
     if not pr:
         return None
-    raw = run(["gh", "pr", "view", str(pr), "--repo", HUB_REPO, "--json",
+    raw = run(["gh", "pr", "view", str(pr), "--repo", repo, "--json",
                "state,isDraft,mergedAt,reviewDecision,comments,reviews,"
                "statusCheckRollup,labels,assignees,reviewRequests,url,createdAt"])
     if not raw:
@@ -205,12 +222,13 @@ def pr_status(pr, author):
 
 def describe(config, pr, live, installs):
     name = config.get("display_name", config["slug"])
+    repo = config.get("repo", DEFAULT_REPO)
     lines = []
     if pr:
         deadline = " ** waiting for author: 7-day auto-close clock **" \
             if DEADLINE_LABEL in pr["labels"] else ""
         lines.append(
-            f"PR #{config['pr']}: {pr['state']}"
+            f"{repo}#{config['pr']}: {pr['state']}"
             + (" MERGED" if pr["merged"] else "")
             + f" | decision {pr['decision']}"
             + f" | labels {', '.join(pr['labels']) or 'none'}"
@@ -222,7 +240,9 @@ def describe(config, pr, live, installs):
     else:
         lines.append("PR: not set in .hubwatch.json")
 
-    if live is None:
+    if not config.get("watch_hub", True):
+        pass
+    elif live is None:
         lines.append("Hub: could not reach the index")
     elif live:
         lines.append(f"Hub: {name} is LIVE — {installs} installs")
@@ -251,8 +271,12 @@ def main():
         print("sent a test notification")
         return
 
-    live, installs, version = hub_status(slug)
-    pr = pr_status(config.get("pr"), config.get("author", ""))
+    repo = config.get("repo", DEFAULT_REPO)
+    if config.get("watch_hub", True):
+        live, installs = hub_status(slug)[:2]
+    else:
+        live, installs = None, None
+    pr = pr_status(config.get("pr"), config.get("author", ""), repo)
 
     if PEEK:
         print(describe(config, pr, live, installs))
@@ -288,7 +312,7 @@ def main():
 
     # ------------------------------------------------ what actually changed
 
-    url = pr["url"] if pr else f"https://github.com/{HUB_REPO}"
+    url = pr["url"] if pr else f"https://github.com/{repo}"
 
     if now.get("live") and not before.get("live"):
         notify(f"{name} is LIVE on the Plugin Hub",
