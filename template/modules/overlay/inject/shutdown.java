@@ -1,0 +1,1 @@
+		overlayManager.remove(overlay);

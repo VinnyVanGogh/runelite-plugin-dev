@@ -1,0 +1,10 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "runelite-plugin-dev",
+  "version": "0.1.0",
+  "description": "Build and ship RuneLite Plugin Hub plugins: compliance rules, a scaffold with reusable modules, a pre-submission audit, and a watcher that tells you the moment your plugin goes live.",
+  "author": {
+    "name": "VinnyVanGogh",
+    "email": "stylesbyvinny@gmail.com"
+  }
+}

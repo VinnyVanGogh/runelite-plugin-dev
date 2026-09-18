@@ -1,0 +1,126 @@
+# Engineering conventions, with the code
+
+The longer form of the conventions in `SKILL.md`.
+
+## The tick snapshot
+
+```java
+/** Replaced wholesale each tick, never mutated, so readers see one moment. */
+@Getter
+private volatile Readout readout;
+
+@Subscribe
+public void onGameTick(GameTick tick)
+{
+    readout = buildReadout();   // all the work happens here
+}
+```
+
+and in the overlay:
+
+```java
+@Override
+public Dimension render(Graphics2D g)
+{
+    final Readout readout = plugin.getReadout();   // read, do not compute
+    if (readout == null) { return null; }
+    ...
+}
+```
+
+`volatile` rather than a lock: the field is only ever replaced, never mutated,
+so a reader either sees the old snapshot or the new one and never a half-built
+one. A lock here would be contention on the render path for no benefit.
+
+Returning `null` from `render` draws nothing at all, rather than an empty
+bordered box hanging on screen.
+
+## Pure logic, and what its tests look like
+
+The pattern that makes a plugin testable without a game:
+
+```java
+/** Pure arithmetic — no client, no state, fully unit testable. */
+final class HealthRecovery
+{
+    static Range recover(int healthRatio, int healthScale, int maxHealth) { ... }
+}
+```
+
+Its test does three things worth copying:
+
+1. **Pins expectations to measurements**, not to what the implementation
+   returns:
+
+   ```java
+   // Measured: Guard, maxHealth 22, healthScale 30, ratio 20.
+   HealthRecovery.Range r = HealthRecovery.recover(20, 30, 22);
+   assertTrue("maxHealth <= healthScale must resolve exactly", r.isExact());
+   ```
+
+2. **Re-implements the other side** so the inverse is checked by round-trip
+   rather than by agreeing with itself:
+
+   ```java
+   private static int serverRatio(int health, int healthScale, int maxHealth)
+   {
+       return health <= 0 ? 0 : 1 + (healthScale - 1) * health / maxHealth;
+   }
+   ```
+
+3. **Sweeps the whole input domain**, which is only possible because the
+   domain is small and the function is pure.
+
+## Ranges, not guesses
+
+```java
+/**
+ * The value that minimises worst-case error, not the most likely value.
+ * Every health in the range is equally consistent with the observation;
+ * this one is simply never wrong by more than half the range's width.
+ */
+int midpoint() { return (min + max + 1) / 2; }
+```
+
+Showing a midpoint is fine. Showing it *as if it were exact* is not. Where the
+client already knows the true value — the user's own hitpoints from the orb —
+use it directly and never route it through the recovery, because printing a
+guess in place of a fact undermines the only real claim the plugin makes.
+
+## startUp / shutDown symmetry
+
+```java
+@Override
+protected void startUp()
+{
+    overlayManager.add(overlay);
+    keyManager.registerKeyListener(hotkey);
+}
+
+@Override
+protected void shutDown()
+{
+    overlayManager.remove(overlay);
+    keyManager.unregisterKeyListener(hotkey);
+    future.cancel(true);        // cancel scheduled work explicitly...
+    executor.shutdownNow();     // ...as well as shutting the executor down
+}
+```
+
+Never `awaitTermination` here. `AGENTS.md` is explicit, and a blocking
+`shutDown` hangs the client's plugin panel.
+
+## Logging
+
+`log.debug` for anything per-event or per-frame. RuneLite runs at INFO in
+production, so a per-event `log.info` fills users' logs with your plugin.
+`log.info` is fine once at startup.
+
+A failed network lookup is `debug`, not `warn`: it is a normal outcome on a
+flaky connection.
+
+## Commits
+
+Do not mix reformatting with behaviour changes. `AGENTS.md` asks for this
+directly, and a reviewer reading a 400-line diff to find the 6 lines that
+matter is a reviewer who takes longer or misses something.
