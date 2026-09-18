@@ -3,6 +3,44 @@
 Behaviours that are surprising, expensive to discover, and silent when you get
 them wrong. Each was found the hard way in a real plugin.
 
+## Talking to another plugin: `PluginMessage`, never reflection
+
+Reaching into another plugin's classes means reflection, which is an automatic
+rejection. The sanctioned channel is `net.runelite.client.events.PluginMessage`,
+whose javadoc says exactly what it is for: *"An event pluginhub plugins can use
+to send data to each other."*
+
+```java
+eventBus.post(new PluginMessage("shortestpath", "path",
+    Map.of("start", playerWorldPoint, "target", destination)));
+eventBus.post(new PluginMessage("shortestpath", "clear"));
+```
+
+It works because the event class lives in `runelite-client`, so both plugins
+already have the type, and the payload is a plain `Map<String, Object>` — no
+custom class ever crosses a classloader boundary.
+
+Receiving is an ordinary subscriber that gates on the namespace:
+
+```java
+@Subscribe
+public void onPluginMessage(PluginMessage event)
+{
+    if (!"my-namespace".equals(event.getNamespace())) { return; }
+    ...
+}
+```
+
+**Before designing an integration, check whether the target plugin has an
+`onPluginMessage` receiver at all.** Shortest Path does. Quest Helper posts
+messages but (as of this writing) has no receiver, which is the entire reason
+a bridge to it is tempted into reflection. The fix for that case is an
+upstream PR adding the receiver, not reflection on your side.
+
+Verify the namespace and key strings against the **compiled artifact**, not
+the GitHub source — `javap -c -p` against the jar in `~/.runelite/plugins/`
+or the Gradle cache. Source can be ahead of, or behind, what is installed.
+
 ## Config is scoped two different ways, and the obvious one is usually wrong
 
 `ConfigManager.getConfiguration` / `setConfiguration` read and write the

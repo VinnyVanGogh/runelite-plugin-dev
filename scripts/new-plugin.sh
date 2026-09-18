@@ -81,6 +81,37 @@ CONFIG_GROUP="$SLUG"
 
 [ -e "$TARGET_DIR" ] && die "$TARGET_DIR already exists"
 
+# ------------------------------------------------------- is the slug taken?
+
+# The slug is the config group is the plugin's identity on the Hub, and the
+# config group freezes at the first published version. A collision found at
+# review is a rename after that point, so it is checked here rather than
+# documented somewhere hopeful.
+#
+# The Hub's index is the authority: it maps every live plugin slug to its
+# install count.
+say "checking the Hub for a plugin already called \"$SLUG\"..."
+HUB_VERSION="$(curl -fsS --max-time 10 \
+	https://raw.githubusercontent.com/runelite/plugin-hub/master/runelite.version 2>/dev/null || true)"
+if [ -n "$HUB_VERSION" ]; then
+	TAKEN="$(curl -fsS --max-time 15 \
+		"https://api.runelite.net/runelite-${HUB_VERSION}/pluginhub" 2>/dev/null \
+		| tr ',' '\n' | grep -c "\"${SLUG}\":" || true)"
+	if [ "${TAKEN:-0}" -gt 0 ]; then
+		INSTALLS="$(curl -fsS --max-time 15 \
+			"https://api.runelite.net/runelite-${HUB_VERSION}/pluginhub" 2>/dev/null \
+			| tr ',' '\n' | sed -n "s/.*\"${SLUG}\": *\([0-9]*\).*/\1/p" | head -1)"
+		die "the slug \"$SLUG\" is already on the Plugin Hub (${INSTALLS:-?} installs).
+       Pick a different display name, or pass --package and rename by hand.
+       Check it yourself:
+         curl -s https://api.runelite.net/runelite-${HUB_VERSION}/pluginhub | grep '\"$SLUG\"'"
+	fi
+	say "\"$SLUG\" is free"
+else
+	say "could not reach the Hub index; the slug was NOT checked"
+	say "verify it before submitting: the config group freezes on first publish"
+fi
+
 # Java identifiers cannot start with a digit or contain a dash.
 case "$CLASS_PREFIX" in
 	""|[0-9]*) die "cannot derive a Java class name from \"$DISPLAY_NAME\"" ;;
