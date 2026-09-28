@@ -262,21 +262,32 @@ def main():
     slug = config["slug"]
     name = config.get("display_name", slug)
 
-    if TEST_NOTIFY:
-        # Prove the alert path works before trusting its silence. A watcher
-        # that cannot notify is indistinguishable from a watcher with nothing
-        # to report, and you find out which one you have at the worst moment.
-        notify(f"{name}: test", "hub-watch notifications are working.",
-               "https://github.com/runelite/plugin-hub")
-        print("sent a test notification")
-        return
-
     repo = config.get("repo", DEFAULT_REPO)
     if config.get("watch_hub", True):
         live, installs = hub_status(slug)[:2]
     else:
         live, installs = None, None
     pr = pr_status(config.get("pr"), config.get("author", ""), repo)
+
+    if TEST_NOTIFY:
+        # Prove the alert path works before trusting its silence. A watcher
+        # that cannot notify is indistinguishable from a watcher with nothing
+        # to report, and you find out which one you have at the worst moment.
+        #
+        # It carries the real status rather than the word "test", because a
+        # test that sends different content from the real thing only proves
+        # that *something* can notify. This proves the whole path: fetch,
+        # format, notify, and the link landing on the right page.
+        url = pr["url"] if pr else f"https://github.com/{repo}"
+        if pr or live is not None:
+            body = describe(config, pr, live, installs)
+        else:
+            body = ("Could not reach GitHub, so this is the alert path only. "
+                    "The status above it would normally be real.")
+        notify(f"{name}: watcher is working", body, url)
+        print("sent a test notification, opening " + url)
+        print(body)
+        return
 
     if PEEK:
         print(describe(config, pr, live, installs))

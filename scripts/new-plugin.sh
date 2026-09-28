@@ -5,7 +5,8 @@
 #   new-plugin.sh "Combat Vitals" [options]
 #
 # Options:
-#   --dir DIR            where to create it (default ~/Documents/dev/<slug>-plugin)
+#   --dir DIR            where to create it
+#                        (default ~/Documents/dev/runelite_plugins/<slug>-plugin)
 #   --author NAME        author for the manifest and licence (default: git user.name)
 #   --description TEXT   one-line description for the manifest
 #   --tags a,b,c         Plugin Hub search tags
@@ -77,7 +78,12 @@ CONFIG_GROUP="$SLUG"
 
 [ -n "$DESCRIPTION" ] || DESCRIPTION="$DISPLAY_NAME for Old School RuneScape"
 [ -n "$TAGS" ] || TAGS="$(printf '%s' "$SLUG" | tr '-' ',')"
-[ -n "$TARGET_DIR" ] || TARGET_DIR="$HOME/Documents/dev/${SLUG}-plugin"
+# Every plugin lives under one directory, each its own git repo, so the dev
+# directory does not fill up with repos that cannot be told apart from
+# everything else in it.
+PLUGIN_ROOT="${RUNELITE_PLUGIN_ROOT:-$HOME/Documents/dev/runelite_plugins}"
+[ -n "$TARGET_DIR" ] || TARGET_DIR="$PLUGIN_ROOT/${SLUG}-plugin"
+mkdir -p "$(dirname "$TARGET_DIR")"
 
 [ -e "$TARGET_DIR" ] && die "$TARGET_DIR already exists"
 

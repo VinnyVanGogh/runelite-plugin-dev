@@ -40,6 +40,17 @@ decisions that are invisible until they bite: a pinned (never `-SNAPSHOT`)
 needs, a `.gitignore` that keeps agent files and live captures out, CI, and
 the Hub scripts vendored in.
 
+### Where plugins go
+
+**Every plugin is created under `~/Documents/dev/runelite_plugins/`**, one
+directory per plugin, each its own git repo. That is the scaffold's default
+target and it is the only place to put one; the dev directory itself stays
+free of repos that cannot be told apart from everything else in it.
+
+Override with `--dir` for a one-off, or `RUNELITE_PLUGIN_ROOT` to move the
+whole collection. This repo — the template, skills and scripts — stays where
+it is; it is the toolchain, not a plugin.
+
 Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`. Each has a
 `MODULE.md`. Planned ones are in `template/modules/BACKLOG.md`.
 
