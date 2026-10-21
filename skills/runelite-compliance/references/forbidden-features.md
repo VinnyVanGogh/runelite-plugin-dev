@@ -160,7 +160,16 @@ The one worked example with a published outcome:
 | time-to-kill / kill-threshold against a player | PvP target scouting |
 | DPS or damage-dealt history | PvP target scouting |
 | opponent history or fight log | PvP target scouting, wherever stored |
-| hiding the game's own health bar | unhiding/altering interface components |
+| ~~hiding the game's own health bar~~ | ~~unhiding/altering interface components~~ |
+
+The health bar cut was reversed on 2026-10-20 (Board): it had been cut as not
+possible, but it is. The *Hide game health bar* option (default off) swaps the
+`StandardHealth30-160` sprites for transparent ones through
+`client.getSpriteOverrides()`, the same mechanism the base client's Interface
+Styles plugin uses for its HD bars. It changes sprites, not interface
+components, and it hides every actor's bar (sprites are global). No Hub plugin
+does it yet, so name the base-client precedent in the Hub PR body. Details:
+combat-vitals `docs/native-hp-bar.md`.
 
 What survived: opponent health, because the base client's **Opponent
 Information** plugin already shows it, and the user's own health, because the
