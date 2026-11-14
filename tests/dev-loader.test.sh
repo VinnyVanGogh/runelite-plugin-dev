@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+#
+# Tests for scripts/dev-loader.sh. Plain shell, no bats needed:
+#
+#   tests/dev-loader.test.sh
+#
+# Nothing here touches the real ~/.runelite, the real plugins or the network.
+# Every test gets a temp HOME, fake plugin repos with a bare "origin" each,
+# and fakes on PATH for gradlew, fzf, gh, pgrep, pbcopy and staypoint.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LOADER="$HERE/../scripts/dev-loader.sh"
+PASSED=0
+FAILED=0
+CURRENT=""
+
+# ------------------------------------------------------------------ helpers
+
+fail() { printf '    FAIL: %s\n' "$1"; FAILED=$((FAILED + 1)); }
+
+check() { # check <description> <command...>
+	local what=$1
+	shift
+	if "$@"; then return 0; fi
+	fail "$CURRENT: $what"
+}
+
+contains() { case "$1" in *"$2"*) return 0 ;; esac; printf '      missing: %s\n' "$2"; return 1; }
+lacks() { case "$1" in *"$2"*) printf '      unexpected: %s\n' "$2"; return 1 ;; esac; return 0; }
+
+setup() {
+	T="$(mktemp -d "${TMPDIR:-/tmp}/dev-loader-test.XXXXXX")"
+	export HOME="$T/home"
+	export DEV_LOADER_PLUGIN_DIR="$T/plugins"
+	export FAKE_STATE="$T/fake"
+	export GIT_CONFIG_NOSYSTEM=1
+	export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
+	export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+	RL="$HOME/.runelite"
+	mkdir -p "$RL/profiles2" "$RL/sideloaded-plugins" "$DEV_LOADER_PLUGIN_DIR" "$FAKE_STATE" "$T/origin"
+	: > "$FAKE_STATE/gradle.log"
+	make_fakes
+}
+
+teardown() { rm -rf "$T"; }
+
+# The fakes are exported bash functions, not scripts on PATH: a function
+# shadows the real command in the loader's bash, and nothing has to be
+# executed out of a temp dir (some sandboxes refuse that).
+pgrep() { [ -e "$FAKE_STATE/running" ]; }
+
+# Call N prints the stdin lines matching the ERE in $FAKE_STATE/fzf.N.
+fzf() {
+	local n
+	n=$(cat "$FAKE_STATE/fzf.count" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo "$n" > "$FAKE_STATE/fzf.count"
+	printf '%s\n' "$*" >> "$FAKE_STATE/fzf.args"
+	[ -f "$FAKE_STATE/fzf.$n" ] || { cat >/dev/null; return 130; }
+	grep -E "$(cat "$FAKE_STATE/fzf.$n")"
+}
+
+gh() {
+	local f="$FAKE_STATE/gh.${PWD##*/}.open"
+	case "$*" in *merged*) f="$FAKE_STATE/gh.${PWD##*/}.merged" ;; esac
+	[ -f "$f" ] && cat "$f"
+	return 0
+}
+
+pbcopy() { cat > "$FAKE_STATE/clipboard"; }
+
+staypoint() { printf '\nTask %s: Fake task title\nmore detail\n' "$3"; }
+
+# Logs every call. "jar" writes build/libs/plugin.jar; "run" snapshots the
+# sideload folder and profiles while the "client" is up, then runs
+# $FAKE_STATE/on-run if it exists (to simulate edits or a crash).
+fake_gradlew() {
+	local a
+	printf '%s %s\n' "$PWD" "$*" >> "$FAKE_STATE/gradle.log"
+	for a in "$@"; do
+		case "$a" in
+		jar) mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
+		run)
+			ls "$HOME/.runelite/sideloaded-plugins" > "$FAKE_STATE/sideloaded-during-run"
+			mkdir -p "$FAKE_STATE/profiles-during-run"
+			cp "$HOME/.runelite/profiles2/"*.properties "$FAKE_STATE/profiles-during-run/" 2>/dev/null
+			[ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run"
+			;;
+		esac
+	done
+	return 0
+}
+
+make_fakes() {
+	export -f pgrep fzf gh pbcopy staypoint fake_gradlew
+	export DEV_LOADER_GRADLEW=fake_gradlew
+}
+
+make_plugin() { # make_plugin <dir> <slug> <displayName>
+	local slug=$2 name=$3 work="$DEV_LOADER_PLUGIN_DIR/$1" bare="$T/origin/$1.git"
+	git init -q --bare -b main "$bare"
+	git init -q -b main "$work"
+	printf 'plugins { id "java" }\n' > "$work/build.gradle"
+	printf "rootProject.name = '%s'\n" "$slug" > "$work/settings.gradle"
+	printf 'displayName=%s\nauthor=test\n' "$name" > "$work/runelite-plugin.properties"
+	printf 'build/\n' > "$work/.gitignore"
+	git -C "$work" add -A
+	git -C "$work" commit -q -m "initial $slug"
+	git -C "$work" remote add origin "$bare"
+	git -C "$work" push -q -u origin main
+}
+
+push_upstream_commit() { # push a new commit to origin/main from a second clone
+	local dir=$1 c="$T/clone-$1"
+	git clone -q "$T/origin/$dir.git" "$c"
+	printf 'upstream\n' > "$c/UPSTREAM.md"
+	git -C "$c" add UPSTREAM.md
+	git -C "$c" commit -q -m "upstream change"
+	git -C "$c" push -q origin main
+	rm -rf "$c"
+}
+
+make_profile() { # make_profile <file name> <externalPlugins value>
+	printf '#RuneLite configuration\n#Sat Nov 14 13:31:38 PST 2026\nrunelite.externalPlugins=%s\nrunelite.somethingElse=true\n' "$2" \
+		> "$RL/profiles2/$1"
+}
+
+two_plugins() {
+	make_plugin combat-vitals-plugin combat-vitals "Combat Vitals"
+	make_plugin group-ironman-plugin group-ironman "GIM Utilities"
+}
+
+loader() {
+	if [ -n "${TRACE:-}" ]; then
+		bash -x "$LOADER" "$@" 2>&1 | tee -a "$TRACE"
+	else
+		bash "$LOADER" "$@" 2>&1
+	fi
+}
+
+run_test() {
+	CURRENT=$1
+	local before=$FAILED
+	setup
+	"$1"
+	teardown
+	if [ "$FAILED" = "$before" ]; then
+		printf '  ok    %s\n' "$1"
+		PASSED=$((PASSED + 1))
+	else
+		printf '  FAIL  %s\n' "$1"
+	fi
+}
+
+# -------------------------------------------------------------------- tests
+
+fn() { # fn <loader function> <args...>: call one function of the sourced loader, in its own bash
+	bash -c 'source "$1"; shift; "$@"' fn-test "$LOADER" "$@"
+}
+
+fails() { ! "$@" >/dev/null 2>&1; }
+
+test_pure_csv_helpers() {
+	check "drop one" [ "$(fn csv_without "a,b,c" "b")" = "a,c" ]
+	check "drop several" [ "$(fn csv_without "a,b,c,d" "d,a")" = "b,c" ]
+	check "drop to empty" [ "$(fn csv_without "b" "b")" = "" ]
+	check "no prefix match" [ "$(fn csv_without "bb,b,b-x" "b")" = "bb,b-x" ]
+	check "empty list" [ "$(fn csv_without "" "b")" = "" ]
+	check "what was removed" [ "$(fn csv_without "a,b,c" "a,c")" = "b" ]
+	check "union keeps order" [ "$(fn csv_union "x,y" "y,z")" = "x,y,z" ]
+	check "union into empty" [ "$(fn csv_union "" "y")" = "y" ]
+}
+
+test_props_rewrite_one_line_and_keep_mode() {
+	local f="$T/p.properties"
+	printf '#c\nrunelite.externalPlugins=a,b\nother=1\n' > "$f"
+	chmod 600 "$f"
+	fn set_prop "$f" runelite.externalPlugins 'x\y'
+	check "value rewritten literally" [ "$(fn get_prop "$f" runelite.externalPlugins)" = 'x\y' ]
+	check "other lines kept" [ "$(sed -n '1p;3p' "$f" | tr '\n' ' ')" = "#c other=1 " ]
+	check "mode kept" [ "$(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")" = 600 ]
+	check "missing key fails" fails fn get_prop "$f" nope
+}
+
+test_picker_choose_multi_select() {
+	two_plugins
+	printf '^Choose' > "$FAKE_STATE/fzf.1"
+	printf 'GIM Utilities' > "$FAKE_STATE/fzf.2"
+	local out args
+	out=$(loader --dry-run </dev/null)
+	args=$(cat "$FAKE_STATE/fzf.args")
+	check "second screen is multi-select" contains "$args" "--multi"
+	check "space marks" contains "$args" "space:toggle"
+	check "picked GIM" contains "$out" "GIM Utilities: on main"
+	check "did not pick Combat Vitals" lacks "$out" "Combat Vitals: on main"
+}
+
+test_picker_all_plugins() {
+	two_plugins
+	printf '^All plugins$' > "$FAKE_STATE/fzf.1"
+	local out
+	out=$(loader --dry-run </dev/null)
+	check "picked Combat Vitals" contains "$out" "Combat Vitals: on main"
+	check "picked GIM" contains "$out" "GIM Utilities: on main"
+	check "only one fzf screen" [ "$(cat "$FAKE_STATE/fzf.count")" = 1 ]
+}
+
+test_plugins_flag_matches_slug_dir_and_name() {
+	two_plugins
+	make_plugin bank-views-plugin bank-views "Bank Views"
+	local out
+	out=$(loader --dry-run --plugins "gim utilities,bank-views-plugin" </dev/null)
+	check "by display name" contains "$out" "GIM Utilities: on main"
+	check "by directory" contains "$out" "Bank Views: on main"
+	check "not the others" lacks "$out" "Combat Vitals: on main"
+	out=$(loader --dry-run --plugins nope </dev/null)
+	check "unknown plugin refused" contains "$out" 'no plugin matches "nope"'
+}
+
+test_dirty_or_other_branch_never_touched() {
+	two_plugins
+	local cv="$DEV_LOADER_PLUGIN_DIR/combat-vitals-plugin" gim="$DEV_LOADER_PLUGIN_DIR/group-ironman-plugin"
+	push_upstream_commit combat-vitals-plugin
+	push_upstream_commit group-ironman-plugin
+	git -C "$cv" checkout -q -b feat/voice
+	printf 'local edit\n' >> "$cv/build.gradle"
+	local cv_head gim_upstream out
+	cv_head=$(git -C "$cv" rev-parse HEAD)
+	gim_upstream=$(git -C "$T/origin/group-ironman-plugin.git" rev-parse main)
+
+	out=$(printf '\n' | loader --plugins combat-vitals,group-ironman --fast)
+
+	check "dirty branch kept" [ "$(git -C "$cv" symbolic-ref --short HEAD)" = feat/voice ]
+	check "dirty HEAD kept" [ "$(git -C "$cv" rev-parse HEAD)" = "$cv_head" ]
+	check "dirty edit kept" grep -q 'local edit' "$cv/build.gradle"
+	check "said it used a worktree" contains "$out" "temporary worktree"
+	check "built from a worktree, not the checkout" sh -c "! grep -q '^$cv ' '$FAKE_STATE/gradle.log'"
+	check "worktree build happened" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "worktree removed afterwards" [ "$(git -C "$cv" worktree list | wc -l | tr -d ' ')" = 1 ]
+	check "clean main fast-forwarded" [ "$(git -C "$gim" rev-parse HEAD)" = "$gim_upstream" ]
+}
+
+test_launch_never_loads_a_plugin_twice() {
+	two_plugins
+	printf '\n' | loader --plugins combat-vitals,group-ironman --fast >/dev/null
+	local during log
+	during=$(cat "$FAKE_STATE/sideloaded-during-run")
+	log=$(cat "$FAKE_STATE/gradle.log")
+	check "second plugin sideloaded" contains "$during" "dev-loader--group-ironman.jar"
+	check "run plugin not sideloaded" lacks "$during" "dev-loader--combat-vitals.jar"
+	check "client runs from first plugin" contains "$log" "combat-vitals-plugin run --args=--developer-mode --debug --sessionfile dev-loader/session"
+	check "--fast skips tests" lacks "$log" " test"
+	check "sideloaded jar removed after exit" [ ! -e "$RL/sideloaded-plugins/dev-loader--group-ironman.jar" ]
+}
+
+test_tests_run_without_fast() {
+	two_plugins
+	printf '\n' | loader --plugins combat-vitals,group-ironman >/dev/null
+	check "tests ran for sideloaded plugin" grep -q 'group-ironman-plugin test jar' "$FAKE_STATE/gradle.log"
+	check "tests ran for run plugin" grep -q 'combat-vitals-plugin test$' "$FAKE_STATE/gradle.log"
+}
+
+test_manifest_cleanup_removes_only_our_jars() {
+	two_plugins
+	local side="$RL/sideloaded-plugins" state="$RL/dev-loader"
+	mkdir -p "$state"
+	printf 'foreign\n' > "$side/combat-vitals.jar"
+	printf 'lookalike\n' > "$side/dev-loader--not-in-manifest.jar"
+	printf 'stale\n' > "$side/dev-loader--stale.jar"
+	printf 'outside\n' > "$RL/evil.jar"
+	printf 'dev-loader--stale.jar\n../evil.jar\n' > "$state/sideloaded.manifest"
+
+	local out
+	out=$(printf '\n' | loader --plugins combat-vitals,group-ironman --fast)
+
+	check "stale loader jar removed" [ ! -e "$side/dev-loader--stale.jar" ]
+	check "foreign jar kept" [ -e "$side/combat-vitals.jar" ]
+	check "unlisted lookalike kept" [ -e "$side/dev-loader--not-in-manifest.jar" ]
+	check "path traversal ignored" [ -e "$RL/evil.jar" ]
+	check "warned foreign jar duplicates a pick" contains "$out" "combat-vitals.jar"
+	check "manifest gone after exit" [ ! -e "$state/sideloaded.manifest" ]
+}
+
+test_hub_copy_off_then_exact_restore() {
+	two_plugins
+	make_profile "Main-1.properties" "xp-goalz,group-ironman,quest-helper,combat-vitals"
+	make_profile "Other-2.properties" "quest-helper"
+	make_profile '$rsprofile--1.properties' "group-ironman"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	cp "$RL/profiles2/Other-2.properties" "$T/other.orig"
+	cp "$RL/profiles2/\$rsprofile--1.properties" "$T/rs.orig"
+
+	printf '\n' | loader --plugins combat-vitals,group-ironman --fast >/dev/null
+
+	check "off during run" grep -qx 'runelite.externalPlugins=xp-goalz,quest-helper' "$FAKE_STATE/profiles-during-run/Main-1.properties"
+	check "other settings untouched during run" grep -qx 'runelite.somethingElse=true' "$FAKE_STATE/profiles-during-run/Main-1.properties"
+	check "exact bytes restored" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "unrelated profile untouched" cmp -s "$RL/profiles2/Other-2.properties" "$T/other.orig"
+	check "internal profile untouched" cmp -s "$RL/profiles2/\$rsprofile--1.properties" "$T/rs.orig"
+	check "backup kept" sh -c "ls '$RL/dev-loader/backups/'*/Main-1.properties >/dev/null"
+}
+
+test_hub_restore_keeps_edits_made_during_session() {
+	two_plugins
+	make_profile "Main-1.properties" "xp-goalz,group-ironman"
+	# The "client" installs another Hub plugin while it runs.
+	printf '%s\n' "sed -i.bak 's/^runelite.externalPlugins=.*/runelite.externalPlugins=xp-goalz,new-one/' \"\$HOME/.runelite/profiles2/Main-1.properties\"; rm -f \"\$HOME/.runelite/profiles2/Main-1.properties.bak\"" \
+		> "$FAKE_STATE/on-run"
+	local out
+	out=$(printf '\n' | loader --plugins group-ironman --fast)
+	check "re-added ours and kept theirs" grep -qx 'runelite.externalPlugins=xp-goalz,new-one,group-ironman' "$RL/profiles2/Main-1.properties"
+	check "said so" contains "$out" "changed while the client ran"
+}
+
+test_crash_then_restore() {
+	two_plugins
+	make_profile "Main-1.properties" "group-ironman,combat-vitals,xp-goalz"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	# SIGKILL the loader mid-run: no trap gets to restore anything.
+	printf '%s\n' 'kill -9 "$(cat "$HOME/.runelite/dev-loader/pid")"' > "$FAKE_STATE/on-run"
+	printf '\n' | loader --plugins combat-vitals,group-ironman --fast >/dev/null
+	rm -f "$FAKE_STATE/on-run"
+
+	check "crash left Hub copy off" grep -qx 'runelite.externalPlugins=xp-goalz' "$RL/profiles2/Main-1.properties"
+	check "crash left our jar" [ -e "$RL/sideloaded-plugins/dev-loader--group-ironman.jar" ]
+
+	local out
+	out=$(loader --restore </dev/null)
+	check "restore reports" contains "$out" "restored"
+	check "exact bytes restored" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "jar removed" [ ! -e "$RL/sideloaded-plugins/dev-loader--group-ironman.jar" ]
+	check "state cleared" [ ! -s "$RL/dev-loader/hub-state.tsv" ]
+	check "worktrees none left" [ "$(git -C "$DEV_LOADER_PLUGIN_DIR/combat-vitals-plugin" worktree list | wc -l | tr -d ' ')" = 1 ]
+	out=$(loader --restore </dev/null)
+	check "second restore is a no-op" contains "$out" "nothing to restore"
+}
+
+test_next_run_recovers_a_crashed_session() {
+	two_plugins
+	make_profile "Main-1.properties" "group-ironman,xp-goalz"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	printf '%s\n' 'kill -9 "$(cat "$HOME/.runelite/dev-loader/pid")"' > "$FAKE_STATE/on-run"
+	printf '\n' | loader --plugins group-ironman --fast >/dev/null
+	rm -f "$FAKE_STATE/on-run"
+	local out
+	out=$(printf '\n' | loader --plugins group-ironman --fast)
+	check "noticed the crash" contains "$out" "did not finish"
+	check "profile back to original" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+}
+
+test_refuses_while_runelite_runs() {
+	two_plugins
+	make_profile "Main-1.properties" "group-ironman"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	touch "$FAKE_STATE/running"
+	local out rc
+	out=$(loader --plugins group-ironman --fast </dev/null)
+	rc=$?
+	check "non-zero exit" [ "$rc" != 0 ]
+	check "says why" contains "$out" "RuneLite is running"
+	check "nothing built" [ ! -s "$FAKE_STATE/gradle.log" ]
+	check "profile untouched" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	out=$(loader --restore </dev/null)
+	check "restore refuses too" contains "$out" "RuneLite is running"
+}
+
+make_unmerged_fixture() {
+	make_plugin group-ironman-plugin group-ironman "GIM Utilities"
+	local gim="$DEV_LOADER_PLUGIN_DIR/group-ironman-plugin"
+	git -C "$gim" checkout -q -b staypoint/task-abc123
+	printf 'x\n' > "$gim/X.md"; git -C "$gim" add X.md; git -C "$gim" commit -q -m "feat: share drops"
+	git -C "$gim" push -q -u origin staypoint/task-abc123
+	git -C "$gim" checkout -q main
+	git -C "$gim" checkout -q -b feature/local-only
+	printf 'y\n' > "$gim/Y.md"; git -C "$gim" add Y.md; git -C "$gim" commit -q -m "wip: local idea"
+	git -C "$gim" checkout -q main
+	git -C "$gim" checkout -q -b squashed
+	printf 'z\n' > "$gim/Z.md"; git -C "$gim" add Z.md; git -C "$gim" commit -q -m "old squashed work"
+	git -C "$gim" checkout -q main
+	git -C "$gim" branch -q merged-ff main
+	PR_SHA=$(git -C "$gim" rev-parse staypoint/task-abc123)
+	printf '7\tShare drops with the group\tstaypoint/task-abc123\t%s\tMERGEABLE\tsuccess 2\t2026-11-10T10:00:00Z\t2026-11-13T09:00:00Z\thttps://github.com/example/group-ironman-plugin/pull/7\n' \
+		"$PR_SHA" > "$FAKE_STATE/gh.group-ironman-plugin.open"
+	git -C "$gim" rev-parse squashed > "$FAKE_STATE/gh.group-ironman-plugin.merged"
+}
+
+test_copy_for_ai_has_every_field() {
+	make_unmerged_fixture
+	local out clip
+	out=$(printf 'c\nq\n' | loader --plugins group-ironman --fast)
+	clip=$(cat "$FAKE_STATE/clipboard")
+	check "terminal warning" contains "$out" "Unmerged work"
+	check "PR number" contains "$clip" "PR #7"
+	check "PR title" contains "$clip" "Share drops with the group"
+	check "PR branch" contains "$clip" "staypoint/task-abc123"
+	check "head sha" contains "$clip" "$PR_SHA"
+	check "ahead/behind" contains "$clip" "1 ahead, 0 behind"
+	check "mergeable" contains "$clip" "MERGEABLE"
+	check "checks" contains "$clip" "success 2"
+	check "created" contains "$clip" "2026-11-10T10:00:00Z"
+	check "updated" contains "$clip" "2026-11-13T09:00:00Z"
+	check "staypoint ref" contains "$clip" "task-abc123"
+	check "staypoint title" contains "$clip" "Fake task title"
+	check "last commit subject" contains "$clip" "feat: share drops"
+	check "url" contains "$clip" "https://github.com/example/group-ironman-plugin/pull/7"
+	check "local branch listed" contains "$clip" "feature/local-only"
+	check "local branch subject" contains "$clip" "wip: local idea"
+	check "squash-merged branch hidden" lacks "$clip" "squashed"
+	check "merged branch hidden" lacks "$clip" "merged-ff"
+	check "PR branch not listed twice" [ "$(grep -c 'Branch `staypoint/task-abc123`' "$FAKE_STATE/clipboard")" = 0 ]
+	check "ends with the ask" [ "$(tail -n 1 "$FAKE_STATE/clipboard")" = "Give me status and what each one does, and plan what to do with them." ]
+	check "quit builds nothing" [ ! -s "$FAKE_STATE/gradle.log" ]
+}
+
+test_no_prompt_without_unmerged_work() {
+	two_plugins
+	local out
+	out=$(loader --plugins group-ironman --fast </dev/null)
+	check "no warning" lacks "$out" "Unmerged work"
+	check "launched" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+}
+
+snapshot() { # every file under $T except the fakes' own bookkeeping, with checksums
+	(cd "$T" && find . -path ./fake -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r f; do cksum "$f"; done)
+}
+
+test_dry_run_changes_nothing() {
+	make_unmerged_fixture
+	make_plugin combat-vitals-plugin combat-vitals "Combat Vitals"
+	push_upstream_commit combat-vitals-plugin
+	git -C "$DEV_LOADER_PLUGIN_DIR/combat-vitals-plugin" fetch -q origin
+	printf 'dirty\n' >> "$DEV_LOADER_PLUGIN_DIR/group-ironman-plugin/build.gradle"
+	make_profile "Main-1.properties" "group-ironman,combat-vitals"
+	mkdir -p "$RL/dev-loader"
+	printf 'old\n' > "$RL/sideloaded-plugins/dev-loader--old.jar"
+	printf 'dev-loader--old.jar\n' > "$RL/dev-loader/sideloaded.manifest"
+	local before after out
+	before=$(snapshot)
+	out=$(loader --dry-run --plugins combat-vitals,group-ironman)
+	after=$(snapshot)
+	check "no file changed" [ "$before" = "$after" ]
+	check "printed steps" contains "$out" "[dry-run]"
+	check "would sideload" contains "$out" "dev-loader--group-ironman.jar"
+	check "would turn Hub copy off" contains "$out" "Main-1.properties"
+	check "would launch" contains "$out" "--developer-mode"
+	check "printed the report" contains "$out" "PR #7"
+	check "nothing ran gradle" [ ! -s "$FAKE_STATE/gradle.log" ]
+	check "no clipboard" [ ! -e "$FAKE_STATE/clipboard" ]
+}
+
+# ---------------------------------------------------------------------- run
+
+# ONLY=test_name runs one test; TRACE=1 runs the loader under bash -x.
+TESTS=${ONLY:-$(declare -F | awk '{print $3}' | grep '^test_')}
+for t in $TESTS; do run_test "$t"; done
+printf '\n%d passed, %d failed checks\n' "$PASSED" "$FAILED"
+[ "$FAILED" = 0 ]
