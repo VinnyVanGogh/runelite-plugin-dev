@@ -71,14 +71,20 @@ forbidden, because that is target scouting. Same data, different feature.
 
 **Reflection is an automatic rejection, and it is how plugins talk to each
 other.** Any design that wants to read another plugin's state will reach for
-`Class.forName` within an hour. There is no compliant version of that: the
-answer is to not depend on the other plugin.
+`Class.forName` within an hour. The compliant channel is
+`net.runelite.client.events.PluginMessage`, and only when the other plugin has
+an `onPluginMessage` receiver (Shortest Path does; Quest Route, GIM Utilities
+and Combat Vitals all route through it). With no receiver, the answer is an
+upstream PR adding one, or not depending on that plugin.
 
 ## Checking an existing plugin
 
 `scripts/preflight.sh` greps for the mechanically detectable violations —
 reflection, subprocesses, forbidden HTTP clients, blocking shutdowns, menu and
-widget writes. Run it, then read every WARN by hand: a `setAction` call is
+widget writes, `java.io.File` / `RUNELITE_DIR` / `getResource(` (Filepath API,
+plugin-hub#20149), tracked agent files and the 200k-token limit. Every
+compliance finding a reviewer has actually raised is in `LESSONS.md`; a new
+one goes there too. Run it, then read every WARN by hand: a `setAction` call is
 sometimes fine and sometimes the reason a plugin is rejected, and no grep can
 tell which.
 

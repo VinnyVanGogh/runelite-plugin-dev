@@ -40,6 +40,19 @@ reachable on a public repo before CI runs.
 **Updating the plugin is a one-line change** to `commit=` in the same file, as
 a new PR.
 
+**A plugin that talks to a third-party server carries `warning=`** here, in
+the Hub manifest (not `runelite-plugin.properties`), on top of the opt-in
+`@ConfigItem` warning string. Drafted for GIM Utilities' Discord webhook
+(`group-ironman-plugin/BRIEF.md:190-205`) and Quest Route
+(`questpath-plugin/docs/hub-submission.md:11-13`):
+
+```
+warning=This plugin can post your own events to a Discord webhook you enter. This is optional, off by default, and sends your IP address to Discord, a 3rd party not controlled or verified by the RuneLite Developers.
+```
+
+Neither has been through review yet; record the reviewer's response in
+`LESSONS.md` row 4 when one does.
+
 ## Reading the index for other purposes
 
 That endpoint maps every live plugin slug to its install count. It is the only

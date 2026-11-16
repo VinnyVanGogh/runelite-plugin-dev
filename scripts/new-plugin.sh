@@ -11,7 +11,7 @@
 #   --description TEXT   one-line description for the manifest
 #   --tags a,b,c         Plugin Hub search tags
 #   --package PKG        java package (default com.<author-slug>.<slug-nodash>)
-#   --with a,b,c         modules: overlay, http, pure-logic, inventory, stats
+#   --with a,b,c         modules: overlay, http, pure-logic, inventory, stats, storage
 #   --runelite VERSION   pin a runelite-client version (default: latest published)
 #   --no-git             skip git init and the first commit
 #
@@ -137,7 +137,9 @@ if [ -z "$RUNELITE_VERSION" ]; then
 	esac
 fi
 if [ -z "$RUNELITE_VERSION" ]; then
-	RUNELITE_VERSION="1.12.37"
+	# 1.13.x or newer: the template's @PluginDescriptor(internalName) and the
+	# storage module's Filepath API do not exist in 1.12.x.
+	RUNELITE_VERSION="1.13.6"
 	say "could not reach repo.runelite.net; pinning the known-good $RUNELITE_VERSION"
 	say "check https://repo.runelite.net/net/runelite/client/maven-metadata.xml and bump it"
 fi

@@ -46,3 +46,30 @@ Three things that are not negotiable and cost the most when missed:
   it violates Jagex's third-party client guidelines and risks the account. A
   clean `./gradlew run` is not a passing test. Hand the user something
   specific to look at and wait.
+
+## Every lesson goes back into the template: ALWAYS ON (Board 2026-11-15)
+
+Applies to every run in the RuneLite organization, in this repo or any plugin
+under `~/Documents/dev/runelite_plugins/`.
+
+If the run **hit a Plugin Hub review comment, made a compliance fix, or
+produced a pattern a second plugin would reuse**, then in the same task either:
+
+1. **add it to the template**: `template/` code, `HubRulesTest` or
+   `scripts/preflight.sh` check, a `template/modules/BACKLOG.md` entry, and the
+   matching `skills/*` text; plus one row in `LESSONS.md` citing the commit,
+   PR or review comment; or
+2. **file a follow-up** StayPoint task in the RuneLite organization against
+   `~/Documents/dev/runelite-plugin-dev` (`staypoint_task_create_child`),
+   naming the lesson, its citation and where it belongs in the template.
+
+The done summary and the Ship Review card carry exactly one of these lines:
+
+    Template lessons: added <LESSONS.md row / paths>
+    Template lessons: follow-up <task id>
+    Template lessons: none (nothing reusable, no review or compliance finding)
+
+A plugin repo never edits this template from its own task branch: the template
+change is its own commit here (or the follow-up task), so the plugin PR stays
+reviewable on its own. `LESSONS.md` is the ledger; read it before starting
+plugin work so a lesson is never paid for twice.

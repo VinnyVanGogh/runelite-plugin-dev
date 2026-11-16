@@ -36,9 +36,11 @@
 
 ## File I/O
 
-- Only read/write files inside the `.runelite` directory. Create a subdirectory for your plugin (e.g. `.runelite/your-plugin-name/`) if you need to store data on disk.
-- Use `RuneLite.RUNELITE_DIR` to get the path.
-- Alternatively, use `JFileChooser` for user-initiated file operations.
+- **New Plugin Hub plugins must use the Filepath API** (reviewer on runelite/plugin-hub#20149). Never `java.io.File`, `new File(...)` or `RuneLite.RUNELITE_DIR`: `HubRulesTest` fails the build on all three.
+- `@PluginDescriptor(internalName = "<slug>")` (the scaffold sets it), then `getPluginDirectory()` returns a `net.runelite.client.util.Filepath` for `.runelite/plugin-data/<slug>`. `--with storage` adds a helper with an atomic write.
+- Moving an existing plugin's folder: `legacyDataDirectory = "<old folder under .runelite>"` on the descriptor; RuneLite moves it on first use.
+- For user-picked files use `Filepath.Chooser`, not `JFileChooser`.
+- Needs runelite-client 1.13.x or newer.
 
 ## Config
 
@@ -55,8 +57,12 @@
 - Do not commit build artifacts — no `.class` files, `out/` directories, or `.tmp` directories.
 - `build.gradle` must target Java 11** and match the structure of the example-plugin template.
 - Retain a permissive license, such as BSD-2.
+- Keep agent files (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.staypoint/`) out of the published repo; the scaffold's `.gitignore` lists them and `scripts/preflight.sh` fails if one is tracked.
+- Stay under 200k tokens of main code: the Hub's automatic review skips larger plugins. `python3 tools/tokens.py` (warns from 190k).
 
 ## Resources & Assets
+
+- Load resources with `getResourceAsStream`, never `getResource`, even to check a resource exists: the plugin runs from inside a jar. `HubRulesTest` fails the build on `getResource(`.
 
 - Optimize icon PNGs. Java loads images at full resolution in memory (`width × height × 4` bytes), so a seemingly small file can use significant memory.
 - Ensure PNGs are actually PNGs — do not rename JPEGs or ICOs to `.png`.
