@@ -29,45 +29,50 @@ LIMIT = 200_000
 WARN_AT = 190_000
 
 
+def comment_end(src, i):
+    """Index just past the comment starting at i, or None when none starts there."""
+    n = len(src)
+    if src.startswith("//", i):
+        j = src.find("\n", i)
+        return n if j < 0 else j
+    if src.startswith("/*", i):
+        j = src.find("*/", i + 2)
+        return n if j < 0 else j + 2
+    return None
+
+
+def literal_end(src, i):
+    """Index just past the text block or string/char literal starting at i, or None."""
+    n = len(src)
+    if src.startswith('"""', i):
+        j = src.find('"""', i + 3)
+        return n if j < 0 else j + 3
+    quote = src[i]
+    if quote not in "\"'":
+        return None
+    j = i + 1
+    while j < n and src[j] != quote:
+        j += 2 if src[j] == "\\" else 1
+    return min(j + 1, n)
+
+
 def strip(src):
     """Drop comments and collapse whitespace runs outside literals."""
     out = []
     i, n = 0, len(src)
     pending_space = False
     while i < n:
-        c = src[i]
-        if src.startswith("//", i):
-            j = src.find("\n", i)
-            i = n if j < 0 else j
+        end = comment_end(src, i)
+        if end is not None or src[i].isspace():
             pending_space = True
-            continue
-        if src.startswith("/*", i):
-            j = src.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            pending_space = True
-            continue
-        if c.isspace():
-            pending_space = True
-            i += 1
+            i = end if end is not None else i + 1
             continue
         if pending_space and out:
             out.append(" ")
         pending_space = False
-        if src.startswith('"""', i):
-            j = src.find('"""', i + 3)
-            j = n if j < 0 else j + 3
-            out.append(src[i:j])
-            i = j
-            continue
-        if c in "\"'":
-            j = i + 1
-            while j < n and src[j] != c:
-                j += 2 if src[j] == "\\" else 1
-            out.append(src[i:j + 1])
-            i = j + 1
-            continue
-        out.append(c)
-        i += 1
+        end = literal_end(src, i) or i + 1
+        out.append(src[i:end])
+        i = end
     return "".join(out)
 
 

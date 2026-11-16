@@ -143,33 +143,36 @@ public class HubRulesTest
 		int i = 0;
 		while (i < src.length())
 		{
-			char c = src.charAt(i);
-			char next = i + 1 < src.length() ? src.charAt(i + 1) : '\0';
-			int end;
-			if (c == '/' && next == '/')
+			int end = commentOrLiteralEnd(src, i);
+			if (end < 0)
 			{
-				end = src.indexOf('\n', i);
-				end = end < 0 ? src.length() : end;
-			}
-			else if (c == '/' && next == '*')
-			{
-				end = src.indexOf("*/", i + 2);
-				end = end < 0 ? src.length() : end + 2;
-			}
-			else if (c == '"' || c == '\'')
-			{
-				end = literalEnd(src, i, c);
+				out.append(src.charAt(i));
+				i++;
 			}
 			else
 			{
-				out.append(c);
-				i++;
-				continue;
+				blank(src, i, end, out);
+				i = end;
 			}
-			blank(src, i, end, out);
-			i = end;
 		}
 		return out.toString();
+	}
+
+	/** Where the comment or literal starting at {@code i} ends, or -1 when none starts there. */
+	private static int commentOrLiteralEnd(String src, int i)
+	{
+		if (src.startsWith("//", i))
+		{
+			int end = src.indexOf('\n', i);
+			return end < 0 ? src.length() : end;
+		}
+		if (src.startsWith("/*", i))
+		{
+			int end = src.indexOf("*/", i + 2);
+			return end < 0 ? src.length() : end + 2;
+		}
+		char c = src.charAt(i);
+		return c == '"' || c == '\'' ? literalEnd(src, i, c) : -1;
 	}
 
 	private static int literalEnd(String src, int start, char quote)
