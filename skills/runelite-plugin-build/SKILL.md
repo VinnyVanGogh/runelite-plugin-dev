@@ -23,7 +23,7 @@ took real time to get right and are invisible until they bite.
   --with overlay,stats
 ```
 
-Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`. Each has a
+Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`, `storage`. Each has a
 `MODULE.md` saying what it is for and what was deliberately left out. Planned
 modules and where their source lives are in `template/modules/BACKLOG.md` —
 **add to that file whenever a plugin needs something a second time.**
@@ -37,7 +37,17 @@ What the script does that matters:
   "frozen", because it is;
 - keeps the macOS `--add-exports java.desktop/com.apple.eawt` line, without
   which `./gradlew run` dies on a Mac and nowhere else;
-- vendors the Hub scripts into `scripts/` so they work with no shared paths.
+- vendors the Hub scripts into `scripts/` so they work with no shared paths;
+- sets `@PluginDescriptor(internalName)` so the Filepath API works;
+- ships `HubRulesTest`, which fails `./gradlew build` on `java.io.File`,
+  `RUNELITE_DIR`, `getResource(`, reflection, subprocesses and class loading;
+- ships `tools/tokens.py` (the Hub's automatic review skips plugins over 200k
+  tokens) and `SETUP.md`, and gitignores agent files.
+
+**Read `LESSONS.md` in this repo before starting.** Every lesson a plugin
+paid for is there with its citation. If this work hits a Hub review comment,
+a compliance fix or a reusable pattern, add it to the template or file a
+follow-up task, and say which in the done summary (`CLAUDE.md`).
 
 ## Conventions that earned their place
 
@@ -87,6 +97,13 @@ the **RuneLite profile**, `getRSProfileConfiguration` to the **RuneScape
 account**. Anything belonging to a character needs the latter, or a second
 account logging in under the same profile silently sees and overwrites the
 first one's data. See `references/api-traps.md`.
+
+### Login is a baseline, never progress
+
+Login, hop and profile switch replay every stat and varbit. Record them as the
+baseline, re-baseline on any account or profile change, and do nothing at all
+for an account outside the plugin's group. GIM and CV both shipped this bug
+before it was a convention; see `references/conventions.md`.
 
 ### Use the API's constants
 

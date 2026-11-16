@@ -51,8 +51,16 @@ Override with `--dir` for a one-off, or `RUNELITE_PLUGIN_ROOT` to move the
 whole collection. This repo — the template, skills and scripts — stays where
 it is; it is the toolchain, not a plugin.
 
-Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`. Each has a
-`MODULE.md`. Planned ones are in `template/modules/BACKLOG.md`.
+Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`, `storage`.
+Each has a `MODULE.md`. Planned ones are in `template/modules/BACKLOG.md`.
+
+Every scaffold also gets `HubRulesTest` (fails the build on `java.io.File`,
+`RUNELITE_DIR`, `getResource(`, reflection, subprocesses), `tools/tokens.py`
+(the Hub's 200k-token automatic-review limit), `SETUP.md`, and a `.gitignore`
+that keeps agent files out. Why each exists, with citations: `LESSONS.md`.
+
+`bash scripts/test-template.sh` scaffolds a throwaway plugin into `$TMPDIR`, builds
+it, and proves each rule fails the build and preflight when broken.
 
 ## The scripts
 
@@ -66,9 +74,12 @@ Vendored into every scaffolded repo, so they work with no shared paths.
 | `install-watcher.sh` | launchd agent, 30-minute polling |
 | `pr-dash.py` | live terminal dashboard (textual) |
 
-`preflight.sh` is calibrated against two real repos: it reports nothing on
-Combat Vitals, which passed Hub review, and flags reflection and widget-action
-writes on `questpath-plugin`, which would not.
+`preflight.sh` was calibrated against two real repos: it reported nothing on
+Combat Vitals, which passed Hub review, and flagged reflection and
+widget-action writes on `questpath-plugin`, which would not. Since the
+Filepath API and agent-file checks were added, it also fails any existing
+plugin that still uses `java.io.File` or tracks `AGENTS.md`; that is the
+point.
 
 ### Merged is not live
 

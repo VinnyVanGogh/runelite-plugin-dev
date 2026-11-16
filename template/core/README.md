@@ -20,15 +20,12 @@ __DESCRIPTION__
      plugin people trust and one they uninstall after the first surprise.
      If a number is an estimate rather than a measurement, say so. -->
 
-## Building
+<!-- Keep this file short: what a player sees, the settings, the limits.
+     Building, setup and anything technical go in SETUP.md. Any walkthrough
+     text here that names a panel section or button should be checked by a
+     test against the code (Combat Vitals: PanelLayoutTest), or it drifts. -->
 
-```sh
-./gradlew build     # compiles and runs the tests
-./gradlew run       # launches a developer client with the plugin side-loaded
-```
-
-Logging in to the developer client uses a Jagex account:
-<https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts>
+Building and setup: [SETUP.md](SETUP.md).
 
 ## License
 

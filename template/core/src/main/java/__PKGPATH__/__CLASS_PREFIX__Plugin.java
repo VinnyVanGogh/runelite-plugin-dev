@@ -22,6 +22,10 @@ import net.runelite.client.plugins.PluginDescriptor;
 @Slf4j
 @PluginDescriptor(
 	name = "__DISPLAY_NAME__",
+	// The Plugin Hub name. getPluginDirectory() (the Filepath API, required for
+	// new Hub plugins) is .runelite/plugin-data/__SLUG__. Frozen like the
+	// config group: changing it orphans every user's files.
+	internalName = "__SLUG__",
 	description = "__DESCRIPTION__",
 	tags = {__TAGS_ARRAY__}
 )

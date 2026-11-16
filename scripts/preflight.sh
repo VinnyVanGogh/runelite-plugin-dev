@@ -121,6 +121,23 @@ else
 	pass "no java.awt.Desktop"
 fi
 
+# plugin-hub #20149, reviewer: "New plugins are required to use the Filepath
+# API". src/test/java/.../HubRulesTest.java fails the build on the same three.
+if out=$(hits '\bjava\.io\.File\b([^A-Za-z0-9_]|$)|\bnew +File *\(|\bRUNELITE_DIR\b'); [ -n "$out" ]; then
+	fail "java.io.File / RUNELITE_DIR — new plugins must use the Filepath API"
+	printf '%s\n' "$out" | sed 's/^/         /'
+	note "@PluginDescriptor(internalName = ...) and the plugin's data directory; see AGENTS.md File I/O"
+else
+	pass "file access through the Filepath API"
+fi
+
+if out=$(hits '\.getResource *\('); [ -n "$out" ]; then
+	fail "getResource( — use getResourceAsStream, even to check that a resource exists"
+	printf '%s\n' "$out" | sed 's/^/         /'
+else
+	pass "resources via getResourceAsStream"
+fi
+
 if out=$(hits 'log\.info'); [ -n "$out" ]; then
 	warn "log.info — fine once at startup, pollutes user logs per-event. Prefer log.debug"
 	printf '%s\n' "$out" | sed 's/^/         /'
@@ -210,6 +227,33 @@ else
 	pass "no committed build artifacts"
 fi
 
+# The published repo is what a reviewer reads. Agent instructions in it are
+# noise at best and leak private working context at worst.
+if out=$(git ls-files 2>/dev/null | grep -E '(^|/)(AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.claude/|\.cursor/|\.staypoint/)'); [ -n "$out" ]; then
+	fail "agent files are committed — keep them out of the published repo (.gitignore)"
+	printf '%s\n' "$out" | sed 's/^/         /'
+else
+	pass "no agent files committed"
+fi
+
+# The Hub's automatic review skips plugins over 200k tokens of code.
+if [ -f tools/tokens.py ]; then
+	if out=$(python3 tools/tokens.py --check 2>&1); then
+		case "$out" in
+			WARNING*) warn "$out" ;;
+			*) pass "$out" ;;
+		esac
+	else
+		fail "$(printf '%s' "$out" | tail -1)"
+	fi
+else
+	warn "no tools/tokens.py — cannot check the 200k-token automatic review limit"
+fi
+
+if [ -f README.md ] && [ "$(wc -l < README.md | tr -d ' ')" -gt 120 ]; then
+	warn "README.md is over 120 lines — keep it short and move setup to SETUP.md"
+fi
+
 if grep -q 'options.release.set(11)' build.gradle 2>/dev/null; then
 	pass "targets Java 11"
 else
@@ -270,11 +314,12 @@ fi
 
 if [ "${1:-}" = "--build" ]; then
 	printf '\nBuild\n'
-	if ./gradlew build --no-daemon -q >/tmp/preflight-build.log 2>&1; then
+	BUILD_LOG="${TMPDIR:-/tmp}/preflight-build.log"
+	if ./gradlew build --no-daemon -q >"$BUILD_LOG" 2>&1; then
 		pass "./gradlew build"
 	else
-		fail "./gradlew build — see /tmp/preflight-build.log"
-		tail -20 /tmp/preflight-build.log | sed 's/^/         /'
+		fail "./gradlew build — see $BUILD_LOG"
+		tail -20 "$BUILD_LOG" | sed 's/^/         /'
 	fi
 else
 	printf '\n%sBuild not run. Pass --build to include ./gradlew build.%s\n' "$DIM" "$OFF"

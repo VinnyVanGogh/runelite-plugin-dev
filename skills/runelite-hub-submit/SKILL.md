@@ -47,8 +47,25 @@ commits to fix problems rather than opening a fresh PR.
       hashes *that a maintainer verifies by hand*. The README says outright
       this "adds significantly to the amount of time it takes". Use RuneLite's
       own utilities instead — `WildcardMatcher` rather than a matcher library.
-- [ ] `CLAUDE.md` and other agent scaffolding kept out of the published repo
-- [ ] No third-party account names in screenshots or committed data
+- [ ] `CLAUDE.md`, `AGENTS.md`, `.claude/` and other agent scaffolding kept
+      out of the published repo (the template's `.gitignore` lists them;
+      `preflight.sh` fails if one is tracked)
+- [ ] No third-party account names in screenshots or committed data:
+      placeholders like `GIM1` / `Member 1`
+- [ ] Files on disk through the **Filepath API**, never `java.io.File` or
+      `RuneLite.RUNELITE_DIR`. A reviewer on plugin-hub #20149: *"New plugins
+      are required to use the Filepath API"*. `HubRulesTest` fails the build
+      on both; see `LESSONS.md`.
+- [ ] **Under 200k tokens.** The Hub's automatic review skips anything over
+      200k tokens of code (comments, resources, tests and README do not
+      count), which means waiting on a human instead. `python3 tools/tokens.py`
+      counts; it warns from 190k and `--check` fails over 200k.
+- [ ] Any third-party network call (a Discord webhook, an API that is not
+      RuneLite's) carries **`warning=`** in the Hub manifest as well as the
+      `@ConfigItem` warning string. See `references/manifest.md`.
+- [ ] README short (what a player sees, settings, limits); setup and building
+      in `SETUP.md`. Walkthrough text that names panel sections or buttons is
+      checked by a test (Combat Vitals `PanelLayoutTest`).
 
 ### What `build=standard` actually means
 
@@ -152,4 +169,8 @@ config group is frozen.
 - Update `CLAUDE.md`: the config group and every `keyName` are now genuinely
   frozen, and any measured claim in the README is now a published promise.
 - Updating the plugin is a one-line change to `commit=` in the same manifest
-  file, as a new PR.
+  file, as a new PR. **One PR per plugin at a time**: never bundle two
+  plugins' manifests in one PR, and never open a second PR for a plugin whose
+  first is still open; push to the open one.
+- A Hub review comment is a lesson. Add it to the template in the same task or
+  file a follow-up (rule in `CLAUDE.md`, ledger in `LESSONS.md`).

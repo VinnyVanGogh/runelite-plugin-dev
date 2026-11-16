@@ -18,6 +18,9 @@ the module is *for* and what was deliberately left out.
 | `pure-logic` | Combat Vitals `HealthRecovery` + its test, verbatim |
 | `inventory` | questpath `OwnedItems`, trimmed |
 | `stats` | new, wrapping `net.runelite.api.Experience` |
+| `storage` | GIM Utilities `PluginFiles` / `GroupService.dataFile`: the Filepath API (`a4394ac`) |
+
+Every lesson behind these, with citations, is in `../../LESSONS.md`.
 
 ## Next, in rough order of how often they come up
 
@@ -34,10 +37,29 @@ questpath `QuestpathPanel` (4565 lines — take the structure, the
 **and** unregister. The unregister is the part people forget, and a leaked
 listener survives the plugin being switched off.
 
-**`storage`** — `.runelite/<slug>/` via `RuneLite.RUNELITE_DIR`, injected
-`Gson`, writes off the client thread. Also: the `ConfigManager`
-**RSProfile** distinction, which is the trap worth encoding. Source:
-questpath `LoadoutStore`. See `references/api-traps.md`.
+**`ui-testkit`** — GIM Utilities `src/test/java/com/vinnyvangogh/testkit/ui/`
+(`SwingDriver`, `ConfigPanelHarness`, `RuneLiteLook`; `055a2c8`), already
+copied verbatim into Combat Vitals (`706641f`), so this is the second use.
+Headless Swing driving (no `Robot`, no window), `plain(html)` for HTML labels
+that collapse whitespace (`612f9b8`), and the `screenshots` Gradle task that
+renders README images from made-up scenes (GIM `build.gradle:62-76`).
+
+**`shortest-path`** — `ShortestPathBridge` exists three times (Quest Route
+`4c54ee5`, GIM `cf7277f`, Combat Vitals `b73e158`). `PluginMessage`
+`shortestpath`/`path` with `{"target": Set<WorldPoint>}`, `clear` with `{}`,
+posted on the client thread and guarded against Shortest Path's assertion.
+
+**`login-gate`** — GIM `LoginGate` (`7db23f3`) and CV `LoginSync`
+(`284e099`): login, hop and profile switch values are a baseline, re-baselined
+on any account-hash or `RuneScapeProfileChanged`, settled for a few ticks.
+
+**`discord`** — GIM `DiscordSender` / `EventThreads` / `DiscordMerge`
+(`d2c98dc`, `4355a04`): webhook posts grouped per member and kind, edited in
+place, ids persisted, net values. Carries the third-party warning (config and
+Hub manifest `warning=`).
+
+**`voice`** — CV `VoiceLines` + `VoiceLinesTest` + `tools/voice/generate_voice.py`
+(Kokoro `af_heart`; `1556075`). Quest Route wants it next (task-836945ed).
 
 **`chat-command`** — `ChatCommandManager`, `ChatMessage` handling, and the
 rule that outgoing chat is never modified after the user sends it.
@@ -63,9 +85,9 @@ here.
   *no moving click zones*. The read half (grouping, geometry, matching against
   a needs list) is clean; the write half cannot ship in a hub plugin. If a
   module is ever made from this, it takes the read half only.
-- **Cross-plugin bridges** (questpath `QuestHelperBridge`). Reaching into
+- **Reflection bridges** (questpath `QuestHelperBridge`). Reaching into
   another plugin's classes means reflection, and reflection is an automatic
-  rejection.
+  rejection. A bridge over `PluginMessage` is fine: see `shortest-path` above.
 - **A `utils` grab bag.** `AGENTS.md` asks for unused code to be removed; a
   template that ships unused helpers creates the exact review friction it was
   meant to save.

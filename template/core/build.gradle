@@ -44,6 +44,14 @@ tasks.withType(JavaCompile).configureEach {
 	options.release.set(11)
 }
 
+// Tests never open a window: UI tests drive Swing headless (SwingDriver in GIM
+// Utilities / Combat Vitals), and on macOS a test JVM that touches AWT without
+// this aborts under a sandboxed runner such as StayPoint's build_test (exit
+// 134, no reports; questpath 2e20d8a). -Pheadful to watch a UI test.
+test {
+	systemProperty 'java.awt.headless', project.hasProperty('headful') ? 'false' : 'true'
+}
+
 tasks.register('run', JavaExec) {
 	classpath = sourceSets.test.runtimeClasspath
 	mainClass = pluginMainClass
