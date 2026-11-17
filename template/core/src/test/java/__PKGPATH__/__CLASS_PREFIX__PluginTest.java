@@ -2,19 +2,23 @@ package __PACKAGE__;
 
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
+import __PACKAGE__.scenarios.ScenariosPlugin;
 
 /**
- * Launches a developer-mode RuneLite client with this plugin side-loaded.
- * Run it with {@code ./gradlew run}.
+ * Launches a developer-mode RuneLite client with this plugin side-loaded,
+ * plus the "Scenarios (dev)" sidebar (realistic events, Paste JSON, saved
+ * scenarios; see SCENARIOS.md). Run it with {@code ./gradlew run}.
  *
  * <p>This is a launcher, not a test. A clean JVM start proves the plugin
- * loads and nothing else.
+ * loads and nothing else. It lives in src/test, so none of it reaches the
+ * Plugin Hub build.
  */
 public class __CLASS_PREFIX__PluginTest
 {
 	public static void main(String[] args) throws Exception
 	{
-		ExternalPluginManager.loadBuiltin(__CLASS_PREFIX__Plugin.class);
+		// A plugin with its own event kinds: ScenariosPlugin.use(MyKinds.kinds()) first.
+		ExternalPluginManager.loadBuiltin(__CLASS_PREFIX__Plugin.class, ScenariosPlugin.class);
 		RuneLite.main(args);
 	}
 }
