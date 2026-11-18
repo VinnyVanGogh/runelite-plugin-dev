@@ -7,6 +7,7 @@
 #   scripts/dev-loader.sh --all            every plugin, no picker
 #   scripts/dev-loader.sh --plugins a,b    by directory, slug or display name
 #   scripts/dev-loader.sh --fast           skip the plugins' tests
+#   scripts/dev-loader.sh --ref <branch>   build origin/<branch> where a plugin has it, else main
 #   scripts/dev-loader.sh --dry-run        print every step, change nothing
 #   scripts/dev-loader.sh --keep-session   let the dev client use your RuneLite account session
 #   scripts/dev-loader.sh --restore        undo a session that died mid-way
@@ -54,6 +55,7 @@ export GIT_OPTIONAL_LOCKS=0
 
 DRY_RUN=0
 FAST=0
+REF=""
 MODE=pick
 PLUGIN_ARG=""
 KEEP_SESSION=0
@@ -87,7 +89,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,13s/^# \{0,1\}//p' "$0"
+	sed -n '3,14s/^# \{0,1\}//p' "$0"
 }
 
 parse_args() {
@@ -101,6 +103,12 @@ parse_args() {
 			;;
 		--plugins=*) MODE=list PLUGIN_ARG=${1#*=} ;;
 		--fast) FAST=1 ;;
+		--ref)
+			[ $# -ge 2 ] || die "--ref needs a branch name"
+			REF=$2
+			shift
+			;;
+		--ref=*) REF=${1#*=} ;;
 		--dry-run) DRY_RUN=1 ;;
 		--keep-session) KEEP_SESSION=1 ;;
 		--restore) RESTORE=1 ;;
@@ -392,9 +400,17 @@ main_ref() { # origin/main when the remote has it, else local main
 	fi
 }
 
-make_worktree() { # make_worktree <index>: origin/main in a temporary worktree
+has_ref() { # has_ref <repo>: --ref was given and this plugin has that branch on origin
+	[ -n "$REF" ] && git -C "$1" rev-parse --verify -q "origin/$REF" >/dev/null
+}
+
+build_ref() { # --ref's branch when the plugin has it, else main
+	if has_ref "$1"; then printf 'origin/%s' "$REF"; else main_ref "$1"; fi
+}
+
+make_worktree() { # make_worktree <index>: the build ref in a temporary worktree
 	local i=$1 repo=${P_DIR[$1]} ref wt
-	ref=$(main_ref "$repo")
+	ref=$(build_ref "$repo")
 	if is_dry; then
 		wt="\$TMPDIR/dev-loader.XXXX/${P_SLUG[$i]}"
 	else
@@ -410,6 +426,12 @@ make_worktree() { # make_worktree <index>: origin/main in a temporary worktree
 sync_plugin() { # sync_plugin <index>
 	local i=$1 repo=${P_DIR[$1]} name=${P_NAME[$1]} branch dirty
 	act "fetch $name" git -C "$repo" fetch --prune --quiet origin || warn "$name: fetch failed; using the refs already here"
+	if has_ref "$repo"; then
+		say "$name: building origin/$REF (--ref) in a temporary worktree; the checkout is left alone"
+		make_worktree "$i"
+		return 0
+	fi
+	[ -z "$REF" ] || warn "$name: no origin/$REF; building main instead"
 	branch=$(git -C "$repo" symbolic-ref --short -q HEAD || printf '(detached HEAD)')
 	dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
 	if [ "$branch" = "$MAIN_BRANCH" ] && [ -z "$dirty" ]; then

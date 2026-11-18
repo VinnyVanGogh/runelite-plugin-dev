@@ -100,6 +100,7 @@ scripts/dev-loader.sh                   # fzf: "All plugins" or "Choose..."
 scripts/dev-loader.sh --all             # every plugin, no picker
 scripts/dev-loader.sh --plugins combat-vitals,"GIM Utilities"
 scripts/dev-loader.sh --fast            # skip the plugins' tests
+scripts/dev-loader.sh --ref test/integration-2026-11-18   # build that branch where a plugin has it, else main
 scripts/dev-loader.sh --dry-run         # print every step, change nothing
 scripts/dev-loader.sh --restore         # undo a session that died mid-way
 scripts/dev-loader.sh --keep-session    # see "RuneLite account" below
