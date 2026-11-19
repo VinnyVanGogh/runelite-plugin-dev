@@ -19,6 +19,7 @@ the module is *for* and what was deliberately left out.
 | `inventory` | questpath `OwnedItems`, trimmed |
 | `stats` | new, wrapping `net.runelite.api.Experience` |
 | `storage` | GIM Utilities `PluginFiles` / `GroupService.dataFile`: the Filepath API (`a4394ac`) |
+| `scenarios` (in **core**, every plugin) | GIM `src/test/.../scenarios/`, plus Paste JSON, saved scenarios and realistic built-ins; see `core/SCENARIOS.md` |
 
 Every lesson behind these, with citations, is in `../../LESSONS.md`.
 
