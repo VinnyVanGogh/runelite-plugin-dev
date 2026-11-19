@@ -19,7 +19,22 @@ DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
 [ -d "$SRC" ] || { echo "no $SRC" >&2; exit 1; }
+
+# The share lives under /Users/Shared, which any local user can write to.
+# Refuse a folder that is a symlink, isn't ours, or that others can write,
+# so nobody can plant links that redirect where we copy.
+safe_dir() {
+	local d=$1 owner perm
+	[ -L "$d" ] && { echo "REFUSED: $d is a symlink" >&2; return 1; }
+	owner=$(stat -f '%u' "$d") perm=$(stat -f '%Lp' "$d")
+	[ "$owner" = "$(id -u)" ] || { echo "REFUSED: $d is not owned by you" >&2; return 1; }
+	case "$perm" in *[2367]? | *[2367]) echo "REFUSED: $d is writable by others ($perm)" >&2; return 1 ;; esac
+	return 0
+}
+parent=$(dirname "$DEST")
+[ -d "$parent" ] && { safe_dir "$parent" || exit 1; }
 mkdir -p "$DEST"
+safe_dir "$DEST" || exit 1
 stage=$(mktemp -d "$DEST/.publish.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 
@@ -45,6 +60,8 @@ done
 # jars in (same filesystem, so each mv is atomic), then write the new manifest.
 rm -f "$DEST/SHA256SUMS.txt"
 for f in "$stage"/*.jar; do mv -f "$f" "$DEST/"; done
-(cd "$DEST" && shasum -a 256 -- *.jar > SHA256SUMS.txt.tmp && mv -f SHA256SUMS.txt.tmp SHA256SUMS.txt)
+sums=$(mktemp "$stage/sums.XXXXXX")
+(cd "$DEST" && shasum -a 256 -- *.jar > "$sums")
+mv -f "$sums" "$DEST/SHA256SUMS.txt"
 echo "Published $found jar(s) to $DEST"
 cat "$DEST/SHA256SUMS.txt"
