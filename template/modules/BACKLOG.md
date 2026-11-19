@@ -20,6 +20,9 @@ the module is *for* and what was deliberately left out.
 | `stats` | new, wrapping `net.runelite.api.Experience` |
 | `storage` | GIM Utilities `PluginFiles` / `GroupService.dataFile`: the Filepath API (`a4394ac`) |
 
+Not a module but always on: `template/perf/` (the performance kit, lesson 15),
+applied to every scaffold by `scripts/add-perf.sh`.
+
 Every lesson behind these, with citations, is in `../../LESSONS.md`.
 
 ## Next, in rough order of how often they come up
