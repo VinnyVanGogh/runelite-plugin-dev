@@ -2,18 +2,23 @@ package __PACKAGE__.scenarios;
 
 import java.awt.BorderLayout;
 import java.awt.GridLayout;
+import java.awt.Insets;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
+import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import net.runelite.client.ui.PluginPanel;
 
@@ -25,12 +30,17 @@ import net.runelite.client.ui.PluginPanel;
  */
 final class ScenarioPanel extends PluginPanel
 {
-	private static final String WARNING = "Events go to every plugin in this client, and the plugin's outputs are "
-		+ "real: a webhook you set gets real posts. Point webhooks at a test channel first.";
+	private static final String ALL = "All plugins";
+	private static final String WARNING = "Outputs are real: a webhook you set gets real posts, so point it at a "
+		+ "test channel first (or turn on Dry run, for outputs wired to it).";
 
 	private final EventKinds kinds;
 	private final ScenarioStore store;
-	private final Consumer<Object> post;
+	private final Consumer<Object> everyone;
+	private final Consumer<Object> theOwner;
+	private final String ownerLabel;
+	private final JComboBox<String> target = new JComboBox<>();
+	private final JCheckBox dryRun = new JCheckBox("Dry run outputs");
 	private final JComboBox<Scenario> picker = new JComboBox<>();
 	private final JTextArea about = text(3, false);
 	private final JTextArea paste = text(10, true);
@@ -38,33 +48,85 @@ final class ScenarioPanel extends PluginPanel
 	private ScenarioRun run;
 	private Timer timer;
 
-	ScenarioPanel(EventKinds kinds, ScenarioStore store, Consumer<Object> post)
+	/**
+	 * {@code theOwner} (and its label) may be null when the launcher did not say which plugin is under test; then
+	 * only "All plugins" is offered. Otherwise "This plugin only" is the default.
+	 */
+	ScenarioPanel(EventKinds kinds, ScenarioStore store, Consumer<Object> everyone, Consumer<Object> theOwner,
+		String ownerLabel)
 	{
 		this.kinds = kinds;
 		this.store = store;
-		this.post = post;
+		this.everyone = everyone;
+		this.theOwner = theOwner;
+		this.ownerLabel = ownerLabel;
 		setLayout(new BorderLayout(0, 6));
 
+		if (theOwner != null)
+		{
+			target.addItem(ownerOnly());
+		}
+		target.addItem(ALL);
+		target.setToolTipText("This plugin only: a private event bus with just the plugin under test on it. "
+			+ "All plugins: the client's real bus, for cross-plugin tests.");
+		dryRun.setToolTipText("Off by default. On: outputs wired to DryRun write to the log instead of sending.");
+		dryRun.addActionListener(e -> DryRun.shared().enabled(dryRun.isSelected()));
+		DryRun.shared().log(line -> SwingUtilities.invokeLater(() -> say(line)));
+		picker.addActionListener(e -> chosen());
+
+		JPanel top = new JPanel(new BorderLayout(0, 4));
 		JTextArea warning = text(4, false);
 		warning.setText(WARNING);
-		picker.addActionListener(e -> chosen());
+		top.add(warning, BorderLayout.NORTH);
+		top.add(labelled("Send to:", target), BorderLayout.CENTER);
+		top.add(dryRun, BorderLayout.SOUTH);
 
 		JTabbedPane tabs = new JTabbedPane();
 		tabs.addTab("Scenarios", scenariosTab());
 		tabs.addTab("Paste JSON", pasteTab());
 
-		add(warning, BorderLayout.NORTH);
+		add(top, BorderLayout.NORTH);
 		add(tabs, BorderLayout.CENTER);
 		add(new JScrollPane(log), BorderLayout.SOUTH);
 	}
 
+	private String ownerOnly()
+	{
+		return ownerLabel + " only";
+	}
+
+	/** The bus the next event goes to, read at fire time so changing the picker mid-run takes effect. */
+	private void post(Object event)
+	{
+		boolean one = theOwner != null && ownerOnly().equals(target.getSelectedItem());
+		(one ? theOwner : everyone).accept(event);
+	}
+
+	/** Writes a line to the log from any thread. */
+	void report(String line)
+	{
+		SwingUtilities.invokeLater(() -> say(line));
+	}
+
+	private static JPanel labelled(String label, JComponent field)
+	{
+		JPanel row = new JPanel(new BorderLayout(6, 0));
+		row.add(new JLabel(label), BorderLayout.WEST);
+		row.add(field, BorderLayout.CENTER);
+		return row;
+	}
+
+	/**
+	 * Two columns, two rows: at the sidebar's 225 px each button gets about 100 px, enough for these words. The
+	 * margin is trimmed because a Swing button elides its label ("St...") when its text plus insets do not fit.
+	 */
 	private JPanel scenariosTab()
 	{
 		JPanel buttons = new JPanel(new GridLayout(2, 2, 4, 4));
-		buttons.add(button("Run", this::runAll));
-		buttons.add(button("Step", this::stepOnce));
-		buttons.add(button("Reset", this::reset));
-		buttons.add(button("Reload", this::reload));
+		buttons.add(button("Run", "Play every step with its waits", this::runAll));
+		buttons.add(button("Step", "Fire the next step only", this::stepOnce));
+		buttons.add(button("Reset", "Stop and start the scenario over", this::reset));
+		buttons.add(button("Reload", "Read the scenario files again", this::reload));
 
 		JPanel tab = new JPanel(new BorderLayout(0, 6));
 		tab.add(picker, BorderLayout.NORTH);
@@ -75,10 +137,11 @@ final class ScenarioPanel extends PluginPanel
 
 	private JPanel pasteTab()
 	{
-		JPanel buttons = new JPanel(new GridLayout(1, 3, 4, 0));
-		buttons.add(button("Send", this::sendPasted));
-		buttons.add(button("Save as...", this::savePasted));
-		buttons.add(button("Kinds", this::showKinds));
+		JPanel buttons = new JPanel(new GridLayout(2, 2, 4, 4));
+		buttons.add(button("Send", "Fire it now, waits ignored", this::sendPasted));
+		buttons.add(button("Save", "Keep it as a named scenario", this::savePasted));
+		buttons.add(button("Kinds", "List every kind with a working example", this::showKinds));
+		buttons.add(button("Clear", "Empty the text box", () -> paste.setText("")));
 
 		JPanel tab = new JPanel(new BorderLayout(0, 6));
 		tab.add(new JScrollPane(paste), BorderLayout.CENTER);
@@ -96,9 +159,11 @@ final class ScenarioPanel extends PluginPanel
 		return area;
 	}
 
-	private static JButton button(String label, Runnable action)
+	private static JButton button(String label, String tooltip, Runnable action)
 	{
 		JButton b = new JButton(label);
+		b.setMargin(new Insets(2, 2, 2, 2));
+		b.setToolTipText(tooltip);
 		b.addActionListener(e -> action.run());
 		return b;
 	}
@@ -147,7 +212,7 @@ final class ScenarioPanel extends PluginPanel
 		Scenario s = (Scenario) picker.getSelectedItem();
 		if (s != null && (run == null || !run.hasNext()))
 		{
-			run = new ScenarioRun(s, kinds, post).live(true);
+			run = new ScenarioRun(s, kinds, this::post).live(true);
 			say("- " + s.name + " -");
 		}
 		return run;
@@ -208,7 +273,7 @@ final class ScenarioPanel extends PluginPanel
 		try
 		{
 			Scenario s = ScenarioParser.parsePasted(paste.getText(), kinds);
-			ScenarioRun r = new ScenarioRun(s, kinds, post).live(true);
+			ScenarioRun r = new ScenarioRun(s, kinds, this::post).live(true);
 			say("- " + s.name + " (pasted) -");
 			while (r.hasNext())
 			{

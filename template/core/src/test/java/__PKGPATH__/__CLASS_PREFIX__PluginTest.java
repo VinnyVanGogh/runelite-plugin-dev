@@ -2,6 +2,7 @@ package __PACKAGE__;
 
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
+import __PACKAGE__.scenarios.EventKinds;
 import __PACKAGE__.scenarios.ScenariosPlugin;
 
 /**
@@ -17,7 +18,9 @@ public class __CLASS_PREFIX__PluginTest
 {
 	public static void main(String[] args) throws Exception
 	{
-		// A plugin with its own event kinds: ScenariosPlugin.use(MyKinds.kinds()) first.
+		// "This plugin only" sends to this plugin on a private bus. A plugin with its own event kinds
+		// passes them instead of EventKinds.core(): ScenariosPlugin.use(MyKinds.kinds(), ...).
+		ScenariosPlugin.use(EventKinds.core(), __CLASS_PREFIX__Plugin.class);
 		ExternalPluginManager.loadBuiltin(__CLASS_PREFIX__Plugin.class, ScenariosPlugin.class);
 		RuneLite.main(args);
 	}

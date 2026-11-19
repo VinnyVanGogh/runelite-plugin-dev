@@ -5,6 +5,8 @@ import java.util.List;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.StatChanged;
+import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -45,10 +47,100 @@ public class ScenarioHarnessTest
 	public void everyBuiltInScenarioParsesAndFires()
 	{
 		List<Scenario> all = ScenarioParser.loadAll(ScenarioParser.DEFAULT_DIR, kinds);
-		assertTrue("built-in scenarios exist", all.size() >= 6);
+		assertTrue("built-in scenarios exist", all.size() >= 11);
 		for (Scenario s : all)
 		{
 			assertEquals(s.name, s.steps.size(), fire(s).size());
+		}
+	}
+
+	/** A plugin stand-in: counts the chat messages it is handed. */
+	public static class Listener
+	{
+		int chats;
+
+		@Subscribe
+		public void onChatMessage(ChatMessage e)
+		{
+			chats++;
+		}
+	}
+
+	@Test
+	public void privateBusReachesOnlyTheTargetPlugin()
+	{
+		Listener target = new Listener();
+		Listener bystander = new Listener();
+		EventBus clientBus = new EventBus();
+		clientBus.register(bystander);
+
+		PrivateBus bus = new PrivateBus(() -> target);
+		Scenario s = ScenarioParser.parsePasted("{\"kind\":\"chat\",\"type\":\"GAMEMESSAGE\",\"message\":\"hi\"}", kinds);
+		new ScenarioRun(s, kinds, bus).runAll(ms ->
+		{
+		});
+
+		assertEquals(1, target.chats);
+		assertEquals("a plugin on the client's bus never sees a private post", 0, bystander.chats);
+
+		new ScenarioRun(s, kinds, clientBus::post).runAll(ms ->
+		{
+		});
+		assertEquals("the real bus does not reach the private one", 1, target.chats);
+		assertEquals(1, bystander.chats);
+
+		bus.close();
+		new ScenarioRun(s, kinds, bus).runAll(ms ->
+		{
+		});
+		assertEquals("after close the plugin is registered again on the next post, once", 2, target.chats);
+	}
+
+	@Test
+	public void privateBusRefusesWhenThePluginIsNotRunning()
+	{
+		PrivateBus bus = new PrivateBus(() -> null);
+		String why = refusal(() -> bus.accept("anything"));
+		assertTrue(why, why.contains("not running") && why.contains("All plugins"));
+	}
+
+	@Test
+	public void dryRunIsOffByDefaultAndBlocksSendsWhenOn()
+	{
+		DryRun dry = DryRun.shared();
+		List<String> sent = new ArrayList<>();
+		List<String> logged = new ArrayList<>();
+		dry.log(logged::add);
+		java.util.function.Consumer<String> webhook = dry.wrap("Discord webhook", sent::add);
+		try
+		{
+			assertTrue("dry run starts off", !dry.enabled());
+			webhook.accept("real post");
+			assertEquals(1, sent.size());
+
+			dry.enabled(true);
+			webhook.accept("must not leave");
+			assertEquals("no real send while on", 1, sent.size());
+			assertEquals(1, logged.size());
+			assertTrue(logged.get(0), logged.get(0).contains("Discord webhook") && logged.get(0).contains("must not leave"));
+		}
+		finally
+		{
+			dry.enabled(false);
+		}
+	}
+
+	@Test
+	public void showcaseScenariosPreviewTheDiscordEvents()
+	{
+		List<String> names = new ArrayList<>();
+		for (Scenario s : ScenarioParser.loadAll(ScenarioParser.DEFAULT_DIR, kinds))
+		{
+			names.add(s.name);
+		}
+		for (String want : new String[] {"Twisted bow", "Pet drop", "Collection log slot", "Level 99", "personal best"})
+		{
+			assertTrue(want + " showcase exists: " + names, names.stream().anyMatch(n -> n.contains(want)));
 		}
 	}
 
