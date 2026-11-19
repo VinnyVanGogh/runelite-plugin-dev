@@ -62,6 +62,18 @@ rm -f "$DEST/SHA256SUMS.txt"
 for f in "$stage"/*.jar; do mv -f "$f" "$DEST/"; done
 sums=$(mktemp "$stage/sums.XXXXXX")
 (cd "$DEST" && shasum -a 256 -- *.jar > "$sums")
+# mktemp creates 0600; the share's readers (Windows guest login, the VM) are other users.
+chmod 644 "$sums" "$DEST"/*.jar
 mv -f "$sums" "$DEST/SHA256SUMS.txt"
 echo "Published $found jar(s) to $DEST"
 cat "$DEST/SHA256SUMS.txt"
+
+# The UTM "RuneLite TV" VM shares ~/Shared/RuneLite (picked by mistake in
+# UTM's file dialog). Mirror the whole share there too so the VM gets updates.
+MIRROR="${RL_SHARE_MIRROR:-$HOME/Shared/RuneLite}"
+SHARE_ROOT=$(dirname "$DEST")
+if [ -d "$MIRROR" ] && [ ! -L "$MIRROR" ] && [ "$MIRROR" != "$SHARE_ROOT" ]; then
+	rsync -a --delete --exclude '.publish.*' "$SHARE_ROOT/" "$MIRROR/"
+	chmod -R a+rX "$MIRROR"
+	echo "Mirrored to $MIRROR (VM share)"
+fi
