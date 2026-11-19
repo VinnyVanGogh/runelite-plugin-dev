@@ -3,12 +3,14 @@ package __PACKAGE__.scenarios;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.util.function.Consumer;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.plugins.PluginManager;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 
@@ -19,7 +21,7 @@ import net.runelite.client.ui.NavigationButton;
  *
  * <p>Started by the plugin's {@code *PluginTest} launcher, which calls {@link #use} first:
  * <pre>
- *   ScenariosPlugin.use(MyEventKinds.kinds());
+ *   ScenariosPlugin.use(MyEventKinds.kinds(), MyPlugin.class);
  *   ExternalPluginManager.loadBuiltin(MyPlugin.class, ScenariosPlugin.class);
  * </pre>
  * No game input is sent and nothing reaches Jagex: an event is only a Java object handed to subscribers. Saved
@@ -46,7 +48,14 @@ public class ScenariosPlugin extends Plugin
 	@Inject
 	private ClientThread clientThread;
 
+	@Inject
+	private PluginManager pluginManager;
+
+	/** Set by the launcher: the plugin "This plugin only" sends to. Null means only "All plugins" works. */
+	private static volatile Class<? extends Plugin> owner;
+
 	private NavigationButton button;
+	private PrivateBus privateBus;
 
 	/** The plugin's kinds (core plus its own), for the panel to read scenarios with. */
 	public static void use(EventKinds pluginKinds)
@@ -54,11 +63,34 @@ public class ScenariosPlugin extends Plugin
 		kinds = pluginKinds;
 	}
 
+	/** The plugin under test: "This plugin only" posts to a private bus with just this plugin registered. */
+	public static void use(EventKinds pluginKinds, Class<? extends Plugin> plugin)
+	{
+		kinds = pluginKinds;
+		owner = plugin;
+	}
+
 	@Override
 	protected void startUp()
 	{
 		ScenarioStore store = new ScenarioStore(new ScenarioFiles.OnDisk(this::getPluginDirectory), kinds);
-		ScenarioPanel panel = new ScenarioPanel(kinds, store, event -> clientThread.invokeLater(() -> eventBus.post(event)));
+		privateBus = new PrivateBus(this::ownerInstance);
+		ScenarioPanel[] holder = new ScenarioPanel[1];
+		Consumer<Object> everyone = event -> clientThread.invokeLater(() -> eventBus.post(event));
+		Consumer<Object> theOwner = event -> clientThread.invokeLater(() ->
+		{
+			try
+			{
+				privateBus.accept(event);
+			}
+			catch (ScenarioException e)
+			{
+				SwingUtilities.invokeLater(() -> holder[0].report(e.getMessage()));
+			}
+		});
+		ScenarioPanel panel = new ScenarioPanel(kinds, store, everyone, owner == null ? null : theOwner,
+			owner == null ? null : owner.getSimpleName());
+		holder[0] = panel;
 		button = NavigationButton.builder()
 			.tooltip("Scenarios (dev)")
 			.icon(icon())
@@ -74,6 +106,23 @@ public class ScenariosPlugin extends Plugin
 	{
 		clientToolbar.removeNavigation(button);
 		button = null;
+		privateBus.close();
+		privateBus = null;
+		DryRun.shared().enabled(false);
+	}
+
+	/** The running instance of the plugin under test, found through the PluginManager (no reflection). */
+	private Object ownerInstance()
+	{
+		Class<? extends Plugin> wanted = owner;
+		for (Plugin p : pluginManager.getPlugins())
+		{
+			if (p.getClass() == wanted && pluginManager.isPluginEnabled(p))
+			{
+				return p;
+			}
+		}
+		return null;
 	}
 
 	/** A drawn "S" so the template needs no image resource. */

@@ -7,14 +7,29 @@ playing. **It lives in `src/test`, so it is never in the Plugin Hub build.**
 It sends no game input and nothing reaches Jagex: an event is a Java object
 handed to subscribers.
 
-Remember every plugin in the client sees the event, and a plugin's own outputs
-(a webhook, a sound) are real. Point webhooks at a test channel first.
+## Who receives the events: Send to
+
+- **This plugin only** (default): the events go to a private
+  `net.runelite.client.eventbus.EventBus` with only the plugin under test
+  registered on it (`eventBus.register(plugin)`, no reflection). No other plugin
+  in the client ever sees them. The launcher names the plugin:
+  `ScenariosPlugin.use(kinds, MyPlugin.class)` (the scaffold already does). The
+  plugin must be enabled; objects it registers on the client's bus itself (an
+  overlay, a helper) are not on the private bus.
+- **All plugins**: the client's real bus, for cross-plugin tests.
+
+A plugin's own outputs (a webhook, a sound) stay **real**: a webhook you set gets
+real posts, so point it at a test channel first. The *Dry run outputs* checkbox
+(**off** by default) writes "would have sent" lines to the log instead, for
+outputs the launcher wires through `DryRun.shared().wrap(name, realSender)`.
 
 ## The sidebar
 
 - **Scenarios** tab: pick a built-in (`src/test/resources/scenarios/*.json`)
   or a saved scenario. *Run* plays it with its waits, *Step* fires one event at
-  a time, *Reload* re-reads the files.
+  a time, *Reload* re-reads the files. The `Showcase:` built-ins (Twisted bow
+  from Chambers of Xeric, pet, collection log slot, level 99, boss personal
+  best) exist to preview Discord posts.
 - **Paste JSON** tab: paste JSON, then *Send* (fires it now, waits ignored),
   *Save as...* (keeps it as a named scenario), or *Kinds* (prints every kind's
   fields and a working example in the log).
