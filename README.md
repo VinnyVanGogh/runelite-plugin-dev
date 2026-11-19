@@ -88,6 +88,133 @@ A merged PR still has to build on the Hub's own infrastructure. The index at
 gives install counts. `hub-watch.py` treats that transition as its own state,
 which is the one worth a notification.
 
+## The dev loader
+
+`scripts/dev-loader.sh` starts one RuneLite developer client with any mix of
+our plugins, each built from its newest `main`, so they can be tested together
+(GIM Utilities and Combat Vitals while skilling, say). It lives here, not in
+any plugin, and is not vendored into scaffolded repos.
+
+```sh
+scripts/dev-loader.sh                   # fzf: "All plugins" or "Choose..."
+scripts/dev-loader.sh --all             # every plugin, no picker
+scripts/dev-loader.sh --plugins combat-vitals,"GIM Utilities"
+scripts/dev-loader.sh --fast            # skip the plugins' tests
+scripts/dev-loader.sh --dry-run         # print every step, change nothing
+scripts/dev-loader.sh --restore         # undo a session that died mid-way
+scripts/dev-loader.sh --keep-session    # see "RuneLite account" below
+scripts/dev-loader.sh --install-only --plugins combat-vitals,questpath
+                                        # refresh the jars that stay in sideloaded-plugins, no client
+```
+
+Suggested alias:
+
+```sh
+alias rldev="$HOME/Documents/dev/runelite-plugin-dev/scripts/dev-loader.sh"
+```
+
+**Picking.** Plugins are the directories with a `build.gradle` under
+`~/Documents/dev/runelite_plugins/10-plugins-owned`, listed by the
+`displayName` in `runelite-plugin.properties`. In "Choose...", SPACE marks,
+typing filters, Enter confirms. `--plugins` matches directory, slug
+(`rootProject.name`) or display name, case-insensitively.
+
+**Newest main, without touching your work.** Each plugin is fetched. A
+checkout on `main` with no uncommitted changes to tracked files is
+fast-forwarded. A checkout on another branch, or with changes, is left
+exactly as it is: `origin/main` is built from a temporary worktree instead,
+and the loader says so. Untracked files (`.worktrees/`, notes) do not count as
+changes. A repo with a clean, detached `.worktrees/final-main` (GIM keeps
+one) has that worktree moved to `origin/main` and built there instead, so the
+client you start by hand from it later is the same code.
+
+**Unmerged work is a warning, never a build.** Open PRs (`gh pr list`) and
+local or `origin` branches not merged into main are listed, then
+`[c] Copy for AI / [Enter] continue / [q] quit`. Copy for AI puts Markdown on
+the clipboard with, per PR or branch: number, title, branch, head sha,
+ahead/behind main, mergeable state, checks, created and updated dates, the
+StayPoint task (from `staypoint/task-<id>` branch names, via
+`staypoint task show`), last commit subject and the PR URL. It ends with
+"Give me status and what each one does, and plan what to do with them."
+Branches whose head is a merged PR's head are hidden, so squash merges do
+not show up as unmerged.
+
+**One client, every plugin once.** GIM Utilities, when picked, starts the
+client through its own `./gradlew run` (newest RuneLite, `--developer-mode`);
+without it the first picked plugin does (`DEV_LOADER_LAUNCHER=<slug>` picks
+another). The rest are built with `./gradlew jar` and copied to
+`~/.runelite/sideloaded-plugins/dev-loader--<slug>.jar`. The launching plugin
+is never also sideloaded. The loader records what it copies in
+`~/.runelite/dev-loader/sideloaded.manifest` and only ever removes files named
+there.
+
+**Earlier jars are backed up, not deleted.** A jar already in
+`sideloaded-plugins` whose name contains a picked plugin's slug (say a
+`combat-vitals.jar` you copied by hand) would load twice, so it is moved to
+`~/.runelite/dev-loader/backups/<time>/sideloaded-plugins/` for the session
+and moved back when the client exits (or by `--restore` after a crash). Jars
+that match no picked plugin stay and load too, with a warning.
+
+**`--install-only`** skips the client: it builds each picked plugin except GIM
+(which you run from its own checkout) and copies it to
+`sideloaded-plugins/<slug>.jar` for good, moving the jar it replaces to the
+backups folder. It does not touch profiles, so it runs while a client is open;
+the new jars load at the next dev client start. GIM is synced (its
+`final-main` moved) but not built, since a running client may be using it.
+
+**Plugin Hub copies are switched off, then put back.** The loader refuses to
+run while any RuneLite client is open. Before launch it takes each picked
+plugin's slug out of `runelite.externalPlugins` in every profile under
+`~/.runelite/profiles2/` (not RuneLite's internal `$rsprofile`), recording
+the old value and a full copy of the file under `~/.runelite/dev-loader/`
+first. When the client exits, normally or by Ctrl-C, it puts the exact old
+value back. If the list changed during the session (you installed something
+in the dev client), your change is kept and only the removed slugs are added
+back. If the loader itself was killed, the next run restores first, or run
+`--restore` by hand.
+
+**RuneLite account.** The dev client runs with
+`--sessionfile dev-loader/session`, a session file of its own, so it is not
+logged in to your RuneLite account. A synced profile whose revision differs
+from the cloud's is replaced by the cloud copy at startup, which would undo
+the Hub change, and anything the dev client changed would be pushed up.
+`--keep-session` turns this off. This has nothing to do with the Jagex login.
+
+**Jagex account login** works as it does for each plugin's `./gradlew run`:
+either the client's Jagex account panel, or credentials written once by the
+Jagex launcher started with `--insecure-write-credentials`
+([RuneLite wiki: Using Jagex Accounts](https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts);
+`group-ironman-plugin/SETUP.md`).
+
+### Where the RuneLite facts come from
+
+Checked against `runelite-parent-1.13.6`, `runelite-client/src/main/java/net/runelite/client/`:
+
+| Fact | Source |
+| --- | --- |
+| Developer mode loads every `*.jar` in `~/.runelite/sideloaded-plugins` | `plugins/PluginManager.java:79`, `:266-301` |
+| Each sideloaded jar gets a classloader with no parent for scanning, so every plugin class in it loads: a shadow jar would load the whole client again. Hence plain `jar` | `plugins/PluginClassLoader.java` (constructor) |
+| Installed Hub plugins are the CSV `runelite.externalPlugins` | `externalplugins/ExternalPluginManager.java:81`, `:398-420` |
+| Profiles are `profiles2/<name>-<id>.properties`, listed in `profiles.json` | `config/ProfileManager.java:57-58`, `:237` |
+| The on/off key is `runelite.<plugin class, lower case>`, the same for the Hub and dev copies, so it cannot switch off only one | `plugins/PluginManager.java:487-516` |
+| A synced profile is replaced by the remote one when revisions differ; with no session nothing is fetched | `config/ConfigManager.java:497-513`, `:697-746` |
+| `--sessionfile`; a relative path resolves under `~/.runelite` | `RuneLite.java:190-193`, `:392-408` |
+
+Not verified: whether Gradle's `run --args` replaces or appends to the args in
+`build.gradle`. The loader passes the full set (`--developer-mode --debug
+--sessionfile ...`), which is correct either way. Nothing here has been run
+against a live client yet: see the test plan in the PR.
+
+### Tests
+
+```sh
+bash tests/dev-loader.test.sh            # ONLY=test_name to run one, TRACE=file for bash -x
+```
+
+Temp HOME, fake plugin repos with a bare `origin`, and fakes for `gradlew`,
+`fzf`, `gh`, `pgrep`, `pbcopy` and `staypoint`. Passes on macOS `/bin/bash`
+3.2 and on Homebrew bash 5.
+
 ## Licence
 
 BSD-2-Clause.
