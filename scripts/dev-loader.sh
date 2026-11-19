@@ -9,22 +9,30 @@
 #   scripts/dev-loader.sh --fast           skip the plugins' tests
 #   scripts/dev-loader.sh --dry-run        print every step, change nothing
 #   scripts/dev-loader.sh --keep-session   let the dev client use your RuneLite account session
+#   scripts/dev-loader.sh --install-only   build and copy the jars as <slug>.jar, no client
 #   scripts/dev-loader.sh --restore        undo a session that died mid-way
 #
 # What it does, in order:
 #   1. Refuses while any RuneLite client is open: both would write the same
-#      profile files.
-#   2. Per plugin: git fetch. On main and clean, fast-forward to origin/main.
-#      Dirty, or on another branch: the checkout is left alone and origin/main
-#      is built from a temporary worktree instead.
+#      profile files. (--install-only does not touch profiles, so it runs anyway.)
+#   2. Per plugin: git fetch. A clean detached .worktrees/final-main is moved
+#      to origin/main and built there. Otherwise: on main and clean,
+#      fast-forward to origin/main; dirty, or on another branch, the checkout
+#      is left alone and origin/main is built from a temporary worktree.
 #   3. Lists open PRs and branches not merged into main, and offers
 #      [c] Copy for AI / [Enter] continue / [q] quit. It never builds them.
-#   4. Builds. The first plugin runs through its own `./gradlew run`; every
-#      other one is sideloaded as ~/.runelite/sideloaded-plugins/dev-loader--<slug>.jar.
-#      Only jars listed in the loader's manifest are ever removed from there.
+#   4. Builds. GIM Utilities, when picked, starts the client through its own
+#      `./gradlew run` (else the first pick does); every other one is
+#      sideloaded as ~/.runelite/sideloaded-plugins/dev-loader--<slug>.jar.
+#      Earlier jars there that look like a picked plugin are moved to
+#      ~/.runelite/dev-loader/backups/ for the session and put back on exit.
 #   5. Takes each picked plugin out of runelite.externalPlugins in every
 #      profile, so the Plugin Hub copy does not load next to the dev copy, and
 #      puts the exact previous value back when the client exits.
+#
+# --install-only stops after the build: each picked plugin except GIM (which
+# runs itself) is copied to sideloaded-plugins/<slug>.jar and stays there; the
+# jar it replaces is kept under ~/.runelite/dev-loader/backups/.
 #
 # State lives in ~/.runelite/dev-loader/. See README.md, "The dev loader".
 
@@ -38,7 +46,12 @@ STATE_DIR="$RL_DIR/dev-loader"
 MANIFEST="$STATE_DIR/sideloaded.manifest"
 HUB_STATE="$STATE_DIR/hub-state.tsv"
 WT_STATE="$STATE_DIR/worktrees.tsv"
+JAR_STATE="$STATE_DIR/stashed-jars.tsv"
 LOCK="$STATE_DIR/pid"
+# The plugin whose `./gradlew run` hosts the others when it is picked.
+LAUNCHER_SLUG="${DEV_LOADER_LAUNCHER:-group-ironman}"
+# A long-lived worktree some repos keep at origin/main; reused when clean.
+PINNED_WT=".worktrees/final-main"
 # Relative --sessionfile paths resolve against ~/.runelite (RuneLite.java,
 # ConfigFileConverter), which keeps spaces out of the gradle --args string.
 SESSION_REL="dev-loader/session"
@@ -57,6 +70,7 @@ FAST=0
 MODE=pick
 PLUGIN_ARG=""
 KEEP_SESSION=0
+INSTALL_ONLY=0
 RESTORE=0
 CLEANUP_ARMED=0
 WT_ROOT=""
@@ -87,7 +101,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,13s/^# \{0,1\}//p' "$0"
+	sed -n '3,14s/^# \{0,1\}//p' "$0"
 }
 
 parse_args() {
@@ -103,6 +117,7 @@ parse_args() {
 		--fast) FAST=1 ;;
 		--dry-run) DRY_RUN=1 ;;
 		--keep-session) KEEP_SESSION=1 ;;
+		--install-only) INSTALL_ONLY=1 ;;
 		--restore) RESTORE=1 ;;
 		-h | --help) usage; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
@@ -160,6 +175,7 @@ refuse_if_running() {
 	fi
 }
 
+# shellcheck disable=SC2016 # '$rsprofile' is a literal file name prefix
 profile_files() { # every user profile; $rsprofile is RuneLite's internal one
 	local f
 	for f in "$PROFILES_DIR"/*.properties; do
@@ -169,11 +185,15 @@ profile_files() { # every user profile; $rsprofile is RuneLite's internal one
 	done
 }
 
-backup_profile() {
+ensure_backup_dir() {
 	if [ -z "$BACKUP_DIR" ]; then
 		BACKUP_DIR="$STATE_DIR/backups/$(date +%Y%m%d-%H%M%S)"
 		mkdir -p "$BACKUP_DIR"
 	fi
+}
+
+backup_profile() {
+	ensure_backup_dir
 	cp -p "$1" "$BACKUP_DIR/"
 }
 
@@ -231,6 +251,20 @@ remove_loader_jars() { # only what the manifest says the loader placed
 	act "clear sideload manifest" rm -f "$MANIFEST"
 }
 
+restore_jars() { # put back the jars stash_jars moved aside for the session
+	[ -s "$JAR_STATE" ] || return 0
+	local orig saved
+	while IFS="$TAB" read -r orig saved; do
+		[ -f "$saved" ] || continue
+		if [ -e "$orig" ]; then
+			warn "${orig##*/} exists again; the earlier copy stays in $saved"
+			continue
+		fi
+		act "put back ${orig##*/}" mv "$saved" "$orig"
+	done < "$JAR_STATE"
+	act "clear jar state" rm -f "$JAR_STATE"
+}
+
 remove_worktrees() {
 	[ -s "$WT_STATE" ] || return 0
 	local repo wt
@@ -245,13 +279,14 @@ remove_worktrees() {
 restore_all() {
 	restore_hub
 	remove_loader_jars
+	restore_jars
 	remove_worktrees
 	act "forget the dev session file" rm -f "$STATE_DIR/session"
 	[ -n "$WT_ROOT" ] && [ -d "$WT_ROOT" ] && rmdir "$WT_ROOT" 2>/dev/null
 	return 0
 }
 
-has_leftovers() { [ -s "$HUB_STATE" ] || [ -s "$MANIFEST" ] || [ -s "$WT_STATE" ]; }
+has_leftovers() { [ -s "$HUB_STATE" ] || [ -s "$MANIFEST" ] || [ -s "$WT_STATE" ] || [ -s "$JAR_STATE" ]; }
 
 cmd_restore() {
 	refuse_if_running
@@ -294,7 +329,11 @@ wait_for_client_exit() { # the client saves its profile on the way out; restore 
 on_exit() {
 	local rc=$?
 	trap - EXIT INT TERM
-	if [ "$CLEANUP_ARMED" = 1 ]; then
+	if [ "$CLEANUP_ARMED" = 2 ]; then # --install-only: only temporary worktrees to drop
+		remove_worktrees
+		[ -n "$WT_ROOT" ] && [ -d "$WT_ROOT" ] && rmdir "$WT_ROOT" 2>/dev/null
+		rm -f "$LOCK"
+	elif [ "$CLEANUP_ARMED" = 1 ]; then
 		if wait_for_client_exit; then
 			restore_all
 			rm -f "$LOCK"
@@ -371,6 +410,29 @@ select_plugins() {
 	esac
 	load_picks < <(printf '%s\n' "$picked")
 	[ "${#P_DIR[@]}" -gt 0 ] || { say "nothing picked"; exit 0; }
+	launcher_first
+}
+
+launcher_first() { # the launcher plugin, when picked, becomes index 0 and runs the client
+	local i=0 d s n
+	while [ "$i" -lt "${#P_SLUG[@]}" ]; do
+		if [ "${P_SLUG[$i]}" = "$LAUNCHER_SLUG" ] && [ "$i" -gt 0 ]; then
+			d=${P_DIR[0]} s=${P_SLUG[0]} n=${P_NAME[0]}
+			P_DIR[0]=${P_DIR[$i]} P_SLUG[0]=${P_SLUG[$i]} P_NAME[0]=${P_NAME[$i]}
+			P_DIR[i]=$d P_SLUG[i]=$s P_NAME[i]=$n
+			P_SRC[0]=${P_DIR[0]} P_SRC[i]=${P_DIR[$i]}
+			return 0
+		fi
+		i=$((i + 1))
+	done
+}
+
+is_sideloaded() { # is_sideloaded <index>: does this plugin go in sideloaded-plugins?
+	if [ "$INSTALL_ONLY" = 1 ]; then
+		[ "${P_SLUG[$1]}" != "$LAUNCHER_SLUG" ]
+	else
+		[ "$1" -gt 0 ]
+	fi
 }
 
 load_picks() {
@@ -407,9 +469,28 @@ make_worktree() { # make_worktree <index>: origin/main in a temporary worktree
 	P_SRC[i]=$wt
 }
 
+use_pinned_worktree() { # use_pinned_worktree <index>: a clean, detached final-main is moved to main and built there
+	local i=$1 repo=${P_DIR[$1]} wt ref
+	wt="$repo/$PINNED_WT"
+	[ -e "$wt/.git" ] || return 1
+	ref=$(main_ref "$repo")
+	if git -C "$wt" symbolic-ref -q HEAD >/dev/null; then
+		say "${P_NAME[$i]}: $PINNED_WT is on a branch; not moving it"
+		return 1
+	fi
+	if [ -n "$(git -C "$wt" status --porcelain --untracked-files=no)" ]; then
+		say "${P_NAME[$i]}: $PINNED_WT has uncommitted changes; not moving it"
+		return 1
+	fi
+	say "${P_NAME[$i]}: moving $PINNED_WT to $ref and building there"
+	act "move $PINNED_WT of ${P_NAME[$i]}" git -C "$wt" checkout --quiet --detach "$ref" || return 1
+	P_SRC[i]=$wt
+}
+
 sync_plugin() { # sync_plugin <index>
 	local i=$1 repo=${P_DIR[$1]} name=${P_NAME[$1]} branch dirty
 	act "fetch $name" git -C "$repo" fetch --prune --quiet origin || warn "$name: fetch failed; using the refs already here"
+	use_pinned_worktree "$i" && return 0
 	branch=$(git -C "$repo" symbolic-ref --short -q HEAD || printf '(detached HEAD)')
 	dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
 	if [ "$branch" = "$MAIN_BRANCH" ] && [ -z "$dirty" ]; then
@@ -456,7 +537,7 @@ unmerged_branches() { # name<TAB>ref<TAB>where, one per branch, local and origin
 ahead_behind() { # "N ahead, M behind" relative to main
 	local counts
 	counts=$(git -C "$1" rev-list --left-right --count "$(main_ref "$1")...$2" 2>/dev/null) || { printf 'unknown'; return; }
-	printf '%s ahead, %s behind' "${counts#*$TAB}" "${counts%%$TAB*}"
+	printf '%s ahead, %s behind' "${counts#*"$TAB"}" "${counts%%"$TAB"*}"
 }
 
 last_commit() { git -C "$1" log -1 --format='%s (%cI)' "$2" 2>/dev/null || printf 'unknown'; }
@@ -473,6 +554,8 @@ staypoint_ref() { # staypoint/task-<id> branches name their task
 }
 
 
+# The backticks in these printf formats are Markdown, not command substitution.
+# shellcheck disable=SC2016
 pr_block() { # pr_block <repo> <one PR TSV line>
 	local repo=$1 num title head sha mergeable checks created updated url
 	IFS="$TAB" read -r num title head sha mergeable checks created updated url < <(printf '%s\n' "$2")
@@ -482,6 +565,7 @@ pr_block() { # pr_block <repo> <one PR TSV line>
 	printf -- '- StayPoint task: %s\n- Last commit: %s\n- URL: %s\n\n' "$(staypoint_ref "$head")" "$(last_commit "$repo" "$sha")" "$url"
 }
 
+# shellcheck disable=SC2016
 branch_block() { # branch_block <repo> <name> <ref> <where>
 	local sha
 	sha=$(git -C "$1" rev-parse "$3")
@@ -490,6 +574,7 @@ branch_block() { # branch_block <repo> <name> <ref> <where>
 	printf -- '- StayPoint task: %s\n- Last commit (subject, date): %s\n\n' "$(staypoint_ref "$2")" "$(last_commit "$1" "$3")"
 }
 
+# shellcheck disable=SC2016
 plugin_report() { # plugin_report <index>: Markdown for one plugin, empty when nothing is unmerged
 	local i=$1 repo=${P_DIR[$1]} prs merged line name ref where sha body="" n=0
 	prs=$(open_prs "$repo") || prs=""
@@ -574,11 +659,16 @@ plugin_jar() { # newest plain jar in build/libs; a shadow jar would carry the wh
 	printf '%s' "$best"
 }
 
-build_plugin() { # build_plugin <index>: index 0 launches through `gradlew run`, the rest need a jar
+build_plugin() { # build_plugin <index>: the launcher runs through `gradlew run`, the rest need a jar
 	local i=$1 name=${P_NAME[$1]}
 	local -a tasks=()
+	if [ "$INSTALL_ONLY" = 1 ] && ! is_sideloaded "$i"; then
+		# A client may be running from this very checkout; its next run builds it.
+		say "$name: runs the client itself; not built here (cd ${P_SRC[$i]} && ./gradlew run)"
+		return 0
+	fi
 	[ "$FAST" = 1 ] || tasks+=(test)
-	[ "$i" -gt 0 ] && tasks+=(jar)
+	is_sideloaded "$i" && tasks+=(jar)
 	[ "${#tasks[@]}" -gt 0 ] || return 0
 	say "Building $name (${tasks[*]})"
 	act "build $name" run_gradle "${P_SRC[$i]}" "${tasks[@]}" || die "$name: build failed"
@@ -586,7 +676,11 @@ build_plugin() { # build_plugin <index>: index 0 launches through `gradlew run`,
 
 sideload_plugin() { # sideload_plugin <index>
 	local i=$1 name jar
-	name="$JAR_PREFIX${P_SLUG[$i]}.jar"
+	if [ "$INSTALL_ONLY" = 1 ]; then
+		name="${P_SLUG[$i]}.jar"
+	else
+		name="$JAR_PREFIX${P_SLUG[$i]}.jar"
+	fi
 	if is_dry; then
 		say "  [dry-run] copy ${P_SRC[$i]}/build/libs/<jar> to $SIDE_DIR/$name"
 		return 0
@@ -594,25 +688,45 @@ sideload_plugin() { # sideload_plugin <index>
 	jar=$(plugin_jar "${P_SRC[$i]}/build/libs") || die "${P_NAME[$i]}: no jar in build/libs"
 	mkdir -p "$SIDE_DIR" "$STATE_DIR"
 	# In the manifest before the copy, so a crash in between still cleans up.
-	printf '%s\n' "$name" >> "$MANIFEST"
+	# --install-only jars are meant to stay, so they are not listed.
+	[ "$INSTALL_ONLY" = 1 ] || printf '%s\n' "$name" >> "$MANIFEST"
 	cp "$jar" "$SIDE_DIR/$name" || die "could not copy $jar"
-	say "Sideloaded ${P_NAME[$i]} as $name"
+	say "Sideloaded ${P_NAME[$i]} as $name ($(git -C "${P_SRC[$i]}" rev-parse --short HEAD 2>/dev/null))"
 }
 
-warn_foreign_jars() { # jars someone else put there still load in developer mode
-	local f base i
+jar_owner() { # jar_owner <file name>: index of the picked plugin it looks like, if any
+	local base i=0
+	base=$(lower "$1")
+	while [ "$i" -lt "${#P_SLUG[@]}" ]; do
+		case "$base" in *"${P_SLUG[$i]}"*) printf '%s' "$i"; return 0 ;; esac
+		i=$((i + 1))
+	done
+	return 1
+}
+
+stash_jars() { # earlier jars of a picked plugin would load twice: move them to the backups
+	local f base owner keep
 	for f in "$SIDE_DIR"/*.jar; do
 		[ -f "$f" ] || continue
 		base=${f##*/}
-		grep -qxF "$base" "$MANIFEST" 2>/dev/null && continue
-		warn "$f is not the loader's; the dev client loads it too (left alone)"
-		i=0
-		while [ "$i" -lt "${#P_SLUG[@]}" ]; do
-			case "$(lower "$base")" in *"${P_SLUG[$i]}"*)
-				warn "  it looks like ${P_NAME[$i]}, which would then load twice; move it out of $SIDE_DIR" ;;
-			esac
-			i=$((i + 1))
-		done
+		owner=$(jar_owner "$base") || {
+			warn "$f is not one of the picked plugins; the dev client loads it too (left alone)"
+			continue
+		}
+		# --install-only only replaces the jars it is about to write.
+		[ "$INSTALL_ONLY" = 1 ] && ! is_sideloaded "$owner" && continue
+		keep="moved for this session; put back when the client exits"
+		[ "$INSTALL_ONLY" = 1 ] && keep="replaced"
+		say "Backing up $base (looks like ${P_NAME[$owner]}): $keep"
+		if is_dry; then
+			say "  [dry-run] would move $f to $STATE_DIR/backups/<time>/sideloaded-plugins/"
+			continue
+		fi
+		ensure_backup_dir
+		mkdir -p "$BACKUP_DIR/sideloaded-plugins"
+		# Recorded before the move, so a crash between the two still restores.
+		[ "$INSTALL_ONLY" = 1 ] || printf '%s\t%s\n' "$f" "$BACKUP_DIR/sideloaded-plugins/$base" >> "$JAR_STATE"
+		mv "$f" "$BACKUP_DIR/sideloaded-plugins/$base" || die "could not move $f"
 	done
 }
 
@@ -649,10 +763,15 @@ main() {
 		return
 	fi
 	command -v git >/dev/null 2>&1 || die "git is not installed"
-	refuse_if_running
+	if [ "$INSTALL_ONLY" = 1 ]; then
+		install_only
+		return
+	fi
 	if is_dry; then
+		runelite_running && say "[dry-run] RuneLite is running: a real run would refuse until it is closed"
 		has_leftovers && say "[dry-run] the last session did not finish; a real run restores it first"
 	else
+		refuse_if_running
 		arm_cleanup
 	fi
 	select_plugins
@@ -660,10 +779,29 @@ main() {
 	warn_unmerged
 	for i in "${!P_DIR[@]}"; do build_plugin "$i"; done
 	remove_loader_jars
-	for i in "${!P_DIR[@]}"; do [ "$i" -gt 0 ] && sideload_plugin "$i"; done
-	warn_foreign_jars
+	stash_jars
+	for i in "${!P_DIR[@]}"; do is_sideloaded "$i" && sideload_plugin "$i"; done
 	hub_off "$(IFS=,; printf '%s' "${P_SLUG[*]}")"
 	launch
+}
+
+install_only() { # build and copy the jars to stay; no client, no profile changes
+	local i
+	if ! is_dry; then
+		take_lock
+		trap on_exit EXIT
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
+		CLEANUP_ARMED=2
+	fi
+	runelite_running && say "RuneLite is running: the new jars load the next time a dev client starts."
+	select_plugins
+	for i in "${!P_DIR[@]}"; do sync_plugin "$i"; done
+	for i in "${!P_DIR[@]}"; do build_plugin "$i"; done
+	stash_jars
+	for i in "${!P_DIR[@]}"; do is_sideloaded "$i" && sideload_plugin "$i"; done
+	[ -n "$BACKUP_DIR" ] && say "Earlier jars are in $BACKUP_DIR/sideloaded-plugins"
+	return 0
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

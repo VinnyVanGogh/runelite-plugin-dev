@@ -103,6 +103,8 @@ scripts/dev-loader.sh --fast            # skip the plugins' tests
 scripts/dev-loader.sh --dry-run         # print every step, change nothing
 scripts/dev-loader.sh --restore         # undo a session that died mid-way
 scripts/dev-loader.sh --keep-session    # see "RuneLite account" below
+scripts/dev-loader.sh --install-only --plugins combat-vitals,questpath
+                                        # refresh the jars that stay in sideloaded-plugins, no client
 ```
 
 Suggested alias:
@@ -122,7 +124,9 @@ checkout on `main` with no uncommitted changes to tracked files is
 fast-forwarded. A checkout on another branch, or with changes, is left
 exactly as it is: `origin/main` is built from a temporary worktree instead,
 and the loader says so. Untracked files (`.worktrees/`, notes) do not count as
-changes.
+changes. A repo with a clean, detached `.worktrees/final-main` (GIM keeps
+one) has that worktree moved to `origin/main` and built there instead, so the
+client you start by hand from it later is the same code.
 
 **Unmerged work is a warning, never a build.** Open PRs (`gh pr list`) and
 local or `origin` branches not merged into main are listed, then
@@ -135,14 +139,28 @@ StayPoint task (from `staypoint/task-<id>` branch names, via
 Branches whose head is a merged PR's head are hidden, so squash merges do
 not show up as unmerged.
 
-**One client, every plugin once.** The first picked plugin starts the client
-through its own `./gradlew run` (newest RuneLite, `--developer-mode`); the
-rest are built with `./gradlew jar` and copied to
-`~/.runelite/sideloaded-plugins/dev-loader--<slug>.jar`. The first plugin is
-never also sideloaded. The loader records what it copies in
+**One client, every plugin once.** GIM Utilities, when picked, starts the
+client through its own `./gradlew run` (newest RuneLite, `--developer-mode`);
+without it the first picked plugin does (`DEV_LOADER_LAUNCHER=<slug>` picks
+another). The rest are built with `./gradlew jar` and copied to
+`~/.runelite/sideloaded-plugins/dev-loader--<slug>.jar`. The launching plugin
+is never also sideloaded. The loader records what it copies in
 `~/.runelite/dev-loader/sideloaded.manifest` and only ever removes files named
-there; anything else in that folder is left alone, with a warning when it
-looks like one of the picked plugins (it would load twice).
+there.
+
+**Earlier jars are backed up, not deleted.** A jar already in
+`sideloaded-plugins` whose name contains a picked plugin's slug (say a
+`combat-vitals.jar` you copied by hand) would load twice, so it is moved to
+`~/.runelite/dev-loader/backups/<time>/sideloaded-plugins/` for the session
+and moved back when the client exits (or by `--restore` after a crash). Jars
+that match no picked plugin stay and load too, with a warning.
+
+**`--install-only`** skips the client: it builds each picked plugin except GIM
+(which you run from its own checkout) and copies it to
+`sideloaded-plugins/<slug>.jar` for good, moving the jar it replaces to the
+backups folder. It does not touch profiles, so it runs while a client is open;
+the new jars load at the next dev client start. GIM is synced (its
+`final-main` moved) but not built, since a running client may be using it.
 
 **Plugin Hub copies are switched off, then put back.** The loader refuses to
 run while any RuneLite client is open. Before launch it takes each picked

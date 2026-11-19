@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # single-quoted '$...' strings are scripts and file names meant literally
 #
 # Tests for scripts/dev-loader.sh. Plain shell, no bats needed:
 #
@@ -248,18 +249,92 @@ test_launch_never_loads_a_plugin_twice() {
 	local during log
 	during=$(cat "$FAKE_STATE/sideloaded-during-run")
 	log=$(cat "$FAKE_STATE/gradle.log")
-	check "second plugin sideloaded" contains "$during" "dev-loader--group-ironman.jar"
-	check "run plugin not sideloaded" lacks "$during" "dev-loader--combat-vitals.jar"
-	check "client runs from first plugin" contains "$log" "combat-vitals-plugin run --args=--developer-mode --debug --sessionfile dev-loader/session"
+	check "other plugin sideloaded" contains "$during" "dev-loader--combat-vitals.jar"
+	check "GIM not sideloaded" lacks "$during" "dev-loader--group-ironman.jar"
+	check "client runs from GIM even when picked second" contains "$log" "group-ironman-plugin run --args=--developer-mode --debug --sessionfile dev-loader/session"
 	check "--fast skips tests" lacks "$log" " test"
-	check "sideloaded jar removed after exit" [ ! -e "$RL/sideloaded-plugins/dev-loader--group-ironman.jar" ]
+	check "sideloaded jar removed after exit" [ ! -e "$RL/sideloaded-plugins/dev-loader--combat-vitals.jar" ]
+}
+
+test_first_pick_launches_without_gim() {
+	make_plugin combat-vitals-plugin combat-vitals "Combat Vitals"
+	make_plugin questpath-plugin questpath "Quest Path"
+	printf '\n' | loader --plugins questpath,combat-vitals --fast >/dev/null
+	check "first pick runs the client" grep -q 'questpath-plugin run --args' "$FAKE_STATE/gradle.log"
+	check "second sideloaded" contains "$(cat "$FAKE_STATE/sideloaded-during-run")" "dev-loader--combat-vitals.jar"
 }
 
 test_tests_run_without_fast() {
 	two_plugins
 	printf '\n' | loader --plugins combat-vitals,group-ironman >/dev/null
-	check "tests ran for sideloaded plugin" grep -q 'group-ironman-plugin test jar' "$FAKE_STATE/gradle.log"
-	check "tests ran for run plugin" grep -q 'combat-vitals-plugin test$' "$FAKE_STATE/gradle.log"
+	check "tests ran for sideloaded plugin" grep -q 'combat-vitals-plugin test jar' "$FAKE_STATE/gradle.log"
+	check "tests ran for run plugin" grep -q 'group-ironman-plugin test$' "$FAKE_STATE/gradle.log"
+}
+
+test_earlier_jars_backed_up_for_the_session() {
+	two_plugins
+	make_plugin questpath-plugin questpath "Quest Path"
+	local side="$RL/sideloaded-plugins" out
+	printf 'old cv\n' > "$side/combat-vitals.jar"
+	printf 'old gim\n' > "$side/group-ironman.jar"
+	printf 'old qp\n' > "$side/questpath.jar"
+	out=$(printf '\n' | loader --plugins combat-vitals,group-ironman --fast)
+	check "old CV jar out during run" fails grep -qx 'combat-vitals.jar' "$FAKE_STATE/sideloaded-during-run"
+	check "old GIM jar out during run" fails grep -qx 'group-ironman.jar' "$FAKE_STATE/sideloaded-during-run"
+	check "unpicked jar left in" grep -qx 'questpath.jar' "$FAKE_STATE/sideloaded-during-run"
+	check "said it backed up" contains "$out" "Backing up combat-vitals.jar"
+	check "CV jar back after exit" [ "$(cat "$side/combat-vitals.jar")" = "old cv" ]
+	check "GIM jar back after exit" [ "$(cat "$side/group-ironman.jar")" = "old gim" ]
+	check "jar state cleared" [ ! -s "$RL/dev-loader/stashed-jars.tsv" ]
+}
+
+test_crash_then_restore_puts_jars_back() {
+	two_plugins
+	printf 'old cv\n' > "$RL/sideloaded-plugins/combat-vitals.jar"
+	printf '%s\n' 'kill -9 "$(cat "$HOME/.runelite/dev-loader/pid")"' > "$FAKE_STATE/on-run"
+	printf '\n' | loader --plugins combat-vitals,group-ironman --fast >/dev/null
+	rm -f "$FAKE_STATE/on-run"
+	check "crash left old jar out" [ ! -e "$RL/sideloaded-plugins/combat-vitals.jar" ]
+	check "backup holds it" sh -c "grep -qx 'old cv' '$RL/dev-loader/backups/'*/sideloaded-plugins/combat-vitals.jar"
+	loader --restore </dev/null >/dev/null
+	check "restore put it back" [ "$(cat "$RL/sideloaded-plugins/combat-vitals.jar")" = "old cv" ]
+	check "loader jar gone" [ ! -e "$RL/sideloaded-plugins/dev-loader--combat-vitals.jar" ]
+}
+
+test_install_only_keeps_jars_and_backs_up() {
+	two_plugins
+	make_plugin questpath-plugin questpath "Quest Path"
+	local side="$RL/sideloaded-plugins" out
+	printf 'old cv\n' > "$side/combat-vitals.jar"
+	printf 'other\n' > "$side/someone-else.jar"
+	make_profile "Main-1.properties" "group-ironman,combat-vitals"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	touch "$FAKE_STATE/running" # a client is up: install-only still runs
+	out=$(loader --install-only --plugins combat-vitals,questpath,group-ironman --fast </dev/null)
+	check "CV installed under its slug" grep -q 'jar from .*combat-vitals-plugin' "$side/combat-vitals.jar"
+	check "QP installed" [ -f "$side/questpath.jar" ]
+	check "GIM never sideloaded" [ ! -e "$side/group-ironman.jar" ]
+	check "GIM not built" fails grep -q 'group-ironman-plugin' "$FAKE_STATE/gradle.log"
+	check "old CV backed up" sh -c "grep -qx 'old cv' '$RL/dev-loader/backups/'*/sideloaded-plugins/combat-vitals.jar"
+	check "unrelated jar untouched" [ "$(cat "$side/someone-else.jar")" = other ]
+	check "no client launched" fails grep -q ' run' "$FAKE_STATE/gradle.log"
+	check "profiles untouched" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "no manifest (jars stay)" [ ! -s "$RL/dev-loader/sideloaded.manifest" ]
+	check "no lock left" [ ! -e "$RL/dev-loader/pid" ]
+	check "mentions running client" contains "$out" "next time a dev client starts"
+}
+
+test_pinned_final_main_moves_to_origin_main() {
+	make_plugin group-ironman-plugin group-ironman "GIM Utilities"
+	local gim="$DEV_LOADER_PLUGIN_DIR/group-ironman-plugin" wt upstream
+	wt="$gim/.worktrees/final-main"
+	git -C "$gim" worktree add -q --detach "$wt" main
+	push_upstream_commit group-ironman-plugin
+	upstream=$(git -C "$T/origin/group-ironman-plugin.git" rev-parse main)
+	printf '\n' | loader --plugins group-ironman --fast >/dev/null
+	check "final-main moved" [ "$(git -C "$wt" rev-parse HEAD)" = "$upstream" ]
+	check "client ran from final-main" grep -q "group-ironman-plugin/.worktrees/final-main run --args" "$FAKE_STATE/gradle.log"
+	check "final-main still detached" fails git -C "$wt" symbolic-ref -q HEAD
 }
 
 test_manifest_cleanup_removes_only_our_jars() {
@@ -324,13 +399,13 @@ test_crash_then_restore() {
 	rm -f "$FAKE_STATE/on-run"
 
 	check "crash left Hub copy off" grep -qx 'runelite.externalPlugins=xp-goalz' "$RL/profiles2/Main-1.properties"
-	check "crash left our jar" [ -e "$RL/sideloaded-plugins/dev-loader--group-ironman.jar" ]
+	check "crash left our jar" [ -e "$RL/sideloaded-plugins/dev-loader--combat-vitals.jar" ]
 
 	local out
 	out=$(loader --restore </dev/null)
 	check "restore reports" contains "$out" "restored"
 	check "exact bytes restored" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
-	check "jar removed" [ ! -e "$RL/sideloaded-plugins/dev-loader--group-ironman.jar" ]
+	check "jar removed" [ ! -e "$RL/sideloaded-plugins/dev-loader--combat-vitals.jar" ]
 	check "state cleared" [ ! -s "$RL/dev-loader/hub-state.tsv" ]
 	check "worktrees none left" [ "$(git -C "$DEV_LOADER_PLUGIN_DIR/combat-vitals-plugin" worktree list | wc -l | tr -d ' ')" = 1 ]
 	out=$(loader --restore </dev/null)
@@ -442,7 +517,7 @@ test_dry_run_changes_nothing() {
 	after=$(snapshot)
 	check "no file changed" [ "$before" = "$after" ]
 	check "printed steps" contains "$out" "[dry-run]"
-	check "would sideload" contains "$out" "dev-loader--group-ironman.jar"
+	check "would sideload" contains "$out" "dev-loader--combat-vitals.jar"
 	check "would turn Hub copy off" contains "$out" "Main-1.properties"
 	check "would launch" contains "$out" "--developer-mode"
 	check "printed the report" contains "$out" "PR #7"
