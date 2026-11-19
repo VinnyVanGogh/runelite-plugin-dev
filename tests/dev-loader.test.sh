@@ -36,6 +36,9 @@ setup() {
 	export HOME="$T/home"
 	export DEV_LOADER_PLUGIN_DIR="$T/plugins"
 	export FAKE_STATE="$T/fake"
+	# Never the real /Users/Shared/RuneLite: absent unless a test creates it.
+	export DEV_LOADER_SHARE_DIR="$T/share"
+	export DEV_LOADER_PUBLISH="$HERE/../scripts/publish-runelite-share.sh"
 	export GIT_CONFIG_NOSYSTEM=1
 	export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 	export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
@@ -322,6 +325,34 @@ test_install_only_keeps_jars_and_backs_up() {
 	check "no manifest (jars stay)" [ ! -s "$RL/dev-loader/sideloaded.manifest" ]
 	check "no lock left" [ ! -e "$RL/dev-loader/pid" ]
 	check "mentions running client" contains "$out" "next time a dev client starts"
+}
+
+test_install_only_publishes_share() {
+	two_plugins
+	make_plugin questpath-plugin questpath "Quest Path"
+	mkdir -p "$DEV_LOADER_SHARE_DIR"
+	printf 'other\n' > "$RL/sideloaded-plugins/someone-else.jar"
+	local out
+	out=$(loader --install-only --plugins combat-vitals,questpath --fast </dev/null)
+	check "CV on share" cmp -s "$RL/sideloaded-plugins/combat-vitals.jar" "$DEV_LOADER_SHARE_DIR/plugins/combat-vitals.jar"
+	check "QP on share" [ -f "$DEV_LOADER_SHARE_DIR/plugins/questpath.jar" ]
+	check "manifest written" grep -q ' combat-vitals.jar$' "$DEV_LOADER_SHARE_DIR/plugins/SHA256SUMS.txt"
+	check "manifest verifies" sh -c "cd '$DEV_LOADER_SHARE_DIR/plugins' && shasum -a 256 -c SHA256SUMS.txt >/dev/null"
+	check "unrelated jar not published" [ ! -e "$DEV_LOADER_SHARE_DIR/plugins/someone-else.jar" ]
+	check "said it published" contains "$out" "Publishing jars to"
+}
+
+test_share_skipped_when_absent_or_disabled() {
+	two_plugins
+	local out
+	out=$(loader --install-only --plugins combat-vitals --fast </dev/null)
+	check "no share created" [ ! -e "$DEV_LOADER_SHARE_DIR" ]
+	check "silent when absent" lacks "$out" "Publishing"
+	mkdir -p "$DEV_LOADER_SHARE_DIR"
+	out=$(loader --install-only --no-publish-share --plugins combat-vitals --fast </dev/null)
+	check "flag skips publish" [ ! -e "$DEV_LOADER_SHARE_DIR/plugins" ]
+	out=$(DEV_LOADER_PUBLISH="$T/nope.sh" loader --install-only --plugins combat-vitals --fast </dev/null)
+	check "missing script only warns" contains "$out" "share not updated"
 }
 
 test_pinned_final_main_moves_to_origin_main() {
