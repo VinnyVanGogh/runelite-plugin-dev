@@ -105,7 +105,15 @@ scripts/dev-loader.sh --restore         # undo a session that died mid-way
 scripts/dev-loader.sh --keep-session    # see "RuneLite account" below
 scripts/dev-loader.sh --install-only --plugins combat-vitals,questpath
                                         # refresh the jars that stay in sideloaded-plugins, no client
+scripts/dev-loader.sh --no-publish-share   # don't copy the jars to the Windows share
 ```
+
+**Windows share.** When `/Users/Shared/RuneLite` exists, every run (and
+`--install-only`) also calls `scripts/publish-runelite-share.sh`, which copies
+our plugin jars to `/Users/Shared/RuneLite/plugins` as `<slug>.jar` with a
+`SHA256SUMS.txt`. A Windows PC reading that folder over SMB
+(`\\<mac>\RuneLite\plugins`) through `Run-All-Plugins.cmd` gets the same jars.
+No folder, no publish, no message; a failed publish only warns.
 
 Suggested alias:
 

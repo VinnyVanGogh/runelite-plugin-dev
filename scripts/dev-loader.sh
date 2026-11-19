@@ -11,6 +11,7 @@
 #   scripts/dev-loader.sh --keep-session   let the dev client use your RuneLite account session
 #   scripts/dev-loader.sh --install-only   build and copy the jars as <slug>.jar, no client
 #   scripts/dev-loader.sh --restore        undo a session that died mid-way
+#   scripts/dev-loader.sh --no-publish-share   skip copying the jars to the Windows share
 #
 # What it does, in order:
 #   1. Refuses while any RuneLite client is open: both would write the same
@@ -29,6 +30,12 @@
 #   5. Takes each picked plugin out of runelite.externalPlugins in every
 #      profile, so the Plugin Hub copy does not load next to the dev copy, and
 #      puts the exact previous value back when the client exits.
+#   6. Before the client starts (and at the end of --install-only), runs
+#      scripts/publish-runelite-share.sh so the Windows PC's share
+#      (/Users/Shared/RuneLite/plugins) gets the same jars. On by default;
+#      silently skipped when /Users/Shared/RuneLite does not exist, and a
+#      failure there only warns. --publish-share turns it back on after
+#      --no-publish-share.
 #
 # --install-only stops after the build: each picked plugin except GIM (which
 # runs itself) is copied to sideloaded-plugins/<slug>.jar and stays there; the
@@ -59,6 +66,10 @@ JAR_PREFIX="dev-loader--"
 HUB_KEY="runelite.externalPlugins"
 MAIN_BRANCH="main"
 GRADLEW="${DEV_LOADER_GRADLEW:-./gradlew}" # the tests swap in a fake
+# The folder shared over SMB as \\<mac>\RuneLite for the Windows PC, and the
+# script that fills its plugins/ folder. The tests point both elsewhere.
+SHARE_ROOT="${DEV_LOADER_SHARE_DIR:-/Users/Shared/RuneLite}"
+PUBLISH_SCRIPT="${DEV_LOADER_PUBLISH:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/publish-runelite-share.sh}"
 ASK="Give me status and what each one does, and plan what to do with them."
 TAB=$'\t'
 
@@ -71,6 +82,7 @@ MODE=pick
 PLUGIN_ARG=""
 KEEP_SESSION=0
 INSTALL_ONLY=0
+PUBLISH_SHARE=1
 RESTORE=0
 CLEANUP_ARMED=0
 WT_ROOT=""
@@ -101,7 +113,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,14s/^# \{0,1\}//p' "$0"
+	sed -n '3,15s/^# \{0,1\}//p' "$0"
 }
 
 parse_args() {
@@ -118,6 +130,8 @@ parse_args() {
 		--dry-run) DRY_RUN=1 ;;
 		--keep-session) KEEP_SESSION=1 ;;
 		--install-only) INSTALL_ONLY=1 ;;
+		--publish-share) PUBLISH_SHARE=1 ;;
+		--no-publish-share) PUBLISH_SHARE=0 ;;
 		--restore) RESTORE=1 ;;
 		-h | --help) usage; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
@@ -782,7 +796,27 @@ main() {
 	stash_jars
 	for i in "${!P_DIR[@]}"; do is_sideloaded "$i" && sideload_plugin "$i"; done
 	hub_off "$(IFS=,; printf '%s' "${P_SLUG[*]}")"
+	publish_share
 	launch
+}
+
+# Copies the freshly sideloaded jars to the Windows share. Never fatal: the
+# share is a convenience, the local client must still start without it.
+publish_share() {
+	[ "$PUBLISH_SHARE" = 1 ] || return 0
+	[ -d "$SHARE_ROOT" ] || return 0
+	if is_dry; then
+		say "  [dry-run] publish jars to $SHARE_ROOT/plugins: $PUBLISH_SCRIPT"
+		return 0
+	fi
+	if [ ! -x "$PUBLISH_SCRIPT" ]; then
+		warn "share not updated: $PUBLISH_SCRIPT is missing or not executable"
+		return 0
+	fi
+	say "Publishing jars to $SHARE_ROOT/plugins"
+	RL_SIDELOAD_DIR="$SIDE_DIR" RL_SHARE_DIR="$SHARE_ROOT/plugins" "$PUBLISH_SCRIPT" ||
+		warn "share not updated: $PUBLISH_SCRIPT failed"
+	return 0
 }
 
 install_only() { # build and copy the jars to stay; no client, no profile changes
@@ -801,6 +835,7 @@ install_only() { # build and copy the jars to stay; no client, no profile change
 	stash_jars
 	for i in "${!P_DIR[@]}"; do is_sideloaded "$i" && sideload_plugin "$i"; done
 	[ -n "$BACKUP_DIR" ] && say "Earlier jars are in $BACKUP_DIR/sideloaded-plugins"
+	publish_share
 	return 0
 }
 
