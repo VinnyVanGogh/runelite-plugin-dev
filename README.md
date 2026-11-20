@@ -235,12 +235,19 @@ so every plugin we build is on and configured the way the Board runs it:
 - **Everything else** (core RuneLite, Hub plugins, keybinds, layout): from the
   base profile, the other player's export. With no `--base`, the Board's own.
 - **GIM Discord webhook keys are included** (Board's choice).
-- **Override:** Combat & Skilling Vitals "Match game volume" = off.
+- **Override:** Combat & Skilling Vitals "Follow game volume"
+  (`alertFollowGameVolume`) = off.
 - **Never copied** (names listed, values never printed): the `rsprofile` group
   (display name, account hash, type), every `<group>.rsprofile.<id>.<key>`
-  account-scoped key, and any key whose last segment looks like a credential
-  (password, token, secret, session, login, username, email...). RuneLite itself
-  stores no password or token as a config key; the pattern guards Hub plugins.
+  account-scoped key, and, outside our plugins' groups, any key whose last
+  segment looks like a credential (password, token, secret, session, login,
+  username, email...). RuneLite itself stores no password or token as a config
+  key; the pattern guards Hub plugins. It is not applied inside our own groups,
+  so settings like `skillingSessionCount`, `skillingSessionReset` and
+  `autoResetSession` are kept.
+- **`pairingToken` is excluded** even though it sits in one of our plugins: it is
+  a pairing secret, not a setting. Re-pair on the new profile. The list is
+  `OUR_SECRET_KEYS` in the script.
 
 ```sh
 # see counts per group and every excluded key name; writes nothing

@@ -21,16 +21,19 @@
 #     RSPROFILE_ACCOUNT_HASH, RSPROFILE_TYPE.
 #   * any key scoped to one RuneScape profile, `<group>.rsprofile.<id>.<key>`
 #     (ConfigManager.getWholeKey): per-account state, not settings.
-#   * a key whose last segment looks like a credential or identity: password,
-#     token, secret, session, login, username, email, displayname, accounthash...
-#     RuneLite itself defines no password or token key in ConfigManager,
-#     PluginManager or RuneLiteConfig; this is a guard for Hub plugins. A webhook
-#     key of OUR plugins is exempt from this pattern only.
+#   * a key OUTSIDE our plugins whose last segment looks like a credential or
+#     identity: password, token, secret, session, login, username, email,
+#     displayname, accounthash... RuneLite itself defines no password or token
+#     key in ConfigManager, PluginManager or RuneLiteConfig; this is a guard for
+#     Hub plugins. The pattern is NOT applied inside our own groups (it would
+#     drop settings like skillingSessionCount or autoResetSession).
+#   * inside our own groups only the explicit OUR_SECRET_KEYS list: pairingToken
+#     (a pairing secret). GIM Discord webhook keys stay in.
 #   Plugin on/off state is `runelite.<lowercased configName or class simple name>`
 #   (PluginManager.setPluginEnabled, RuneLiteConfig.GROUP_NAME = "runelite").
 #
 # Overrides (applied last, to our plugins only):
-#   Combat & Skilling Vitals "Match game volume" = off. The key name is looked up
+#   Combat & Skilling Vitals "Follow game volume" (alertFollowGameVolume) = off. The key name is looked up
 #   in the plugin's @ConfigItem source by its display name. Not found = failure.
 #
 # Output: ship-dev.properties in a private folder (default ~/.runelite/ship-dev,
@@ -55,7 +58,10 @@ BOARD="" BASE="" DRY=0 ALLOW_MISSING=0
 # slug prefix of the repo directory under PLUGIN_DIR : label
 SLUGS="group-ironman combat-vitals questpath bank-views return-sets player-compare build-guard"
 # Overrides: repo slug|config item display name|value
-OVERRIDES='combat-vitals|Match game volume|false'
+OVERRIDES='combat-vitals|Follow game volume|false'
+# Keys inside our own groups that are secrets and stay out (last key segment,
+# space separated). pairingToken is a pairing secret, not a setting.
+OUR_SECRET_KEYS="pairingToken"
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
@@ -68,7 +74,7 @@ while [ $# -gt 0 ]; do
 	--plugins-dir) [ $# -ge 2 ] || die "--plugins-dir needs a folder"; PLUGIN_DIR=$2; shift 2 ;;
 	--allow-missing) ALLOW_MISSING=1; shift ;;
 	--dry-run) DRY=1; shift ;;
-	-h | --help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-h | --help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) die "unknown option: $1" ;;
 	esac
 done
@@ -189,7 +195,7 @@ done
 cp "$BOARD" "$WORK/board.in"
 cp "$BASE" "$WORK/base.in"
 
-OUT="$WORK/out.properties" REP="$WORK/report.tsv" GROUPS_F="$WORK/our-groups.txt" \
+SECRET_KEYS="$OUR_SECRET_KEYS" OUT="$WORK/out.properties" REP="$WORK/report.tsv" GROUPS_F="$WORK/our-groups.txt" \
 	ENABLED_F="$WORK/enabled.txt" OVERRIDES_F="$WORK/overrides.txt" \
 	BOARD_F="$WORK/board.in" BASE_F="$WORK/base.in" \
 	awk '
@@ -208,12 +214,14 @@ function reason(key, ours,   last, lk, i) {
 	if (index(key, ".rsprofile.")) return "rsprofile-scoped"
 	last = key; while ((i = index(last, ".")) > 0) last = substr(last, i + 1)
 	lk = tolower(last)
-	if (ours && index(lk, "webhook")) return ""
+	if (ours) return (lk in secretkey) ? "pairing-secret" : ""
 	if (lk ~ /password|passwd|token|secret|credential|apikey|api_key|jwt|session|accounthash|displayname|username|email|login/) return "credential-or-identity-name"
 	return ""
 }
 BEGIN {
 	out = ENVIRON["OUT"]; rep = ENVIRON["REP"]
+	# explicit secrets inside our own groups (lowercased last key segment)
+	nsk = split(tolower(ENVIRON["SECRET_KEYS"]), sk, " "); for (si = 1; si <= nsk; si++) secretkey[sk[si]] = 1
 	while ((getline l < ENVIRON["GROUPS_F"]) > 0) if (l != "") ourg[l] = 1
 	while ((getline l < ENVIRON["ENABLED_F"]) > 0) if (l != "") en[l] = 1
 	while ((getline l < ENVIRON["OVERRIDES_F"]) > 0) {

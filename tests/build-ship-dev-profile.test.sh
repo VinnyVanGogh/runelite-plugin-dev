@@ -41,11 +41,11 @@ public class GroupIronmanPlugin extends Plugin {}'
 public interface CvConfig extends Config {
   String GROUP = "combatvitals";
   @ConfigItem(
-    keyName = "matchGameVolume",
-    name = "Match game volume",
+    keyName = "alertFollowGameVolume",
+    name = "Follow game volume",
     description = "follow the game"
   )
-  default boolean matchGameVolume() { return true; }
+  default boolean followGameVolume() { return true; }
 }
 @PluginDescriptor(name = "Combat & Skilling Vitals", configName = "CvCustom")
 public class CombatVitalsPlugin extends Plugin {}'
@@ -69,8 +69,12 @@ public class BuildGuardPlugin extends Plugin {}'
 # the Board
 groupironman.discordWebhook=https://discord.example/api/webhooks/SECRET-HOOK-123
 groupironman.memberName=BOARD-GIM-VALUE
-combatvitals.matchGameVolume=true
+combatvitals.alertFollowGameVolume=true
 combatvitals.volume=BOARD-CV-VOLUME
+combatvitals.skillingSessionCount=SESSION-COUNT-OURS
+combatvitals.skillingSessionReset=SESSION-RESET-OURS
+combatvitals.autoResetSession=AUTO-RESET-OURS
+groupironman.pairingToken=PAIRING-TOKEN-SECRET
 questpath.theme=BOARD-QR
 runelite.groupironmanplugin=false
 runelite.cvcustom=false
@@ -137,23 +141,29 @@ t_exclusions() {
 	check "account-scoped key of our plugin" no_key "$f" "groupironman.rsprofile.AbCd.vault"
 	check "token key" no_key "$f" "somehub.apiToken"
 	check "session key" no_key "$f" "mouse.sessionId"
+	check "pairing secret of ours stays out" no_key "$f" "groupironman.pairingToken"
+	check "pairing secret is listed" contains "$OUTPUT" "[pairing-secret] groupironman.pairingToken"
 	check "no rsprofile anywhere" lacks "$(cat "$f")" "rsprofile"
 	check "names are listed" contains "$OUTPUT" "[rsprofile-metadata] rsprofile.rsprofile.AbCd.displayName"
 	check "names are listed (scoped)" contains "$OUTPUT" "[rsprofile-scoped] groupironman.rsprofile.AbCd.vault"
 	check "names are listed (credential)" contains "$OUTPUT" "[credential-or-identity-name] somehub.apiToken"
 	check "webhook of ours is NOT excluded" has_line "$f" "groupironman.discordWebhook=https://discord.example/api/webhooks/SECRET-HOOK-123"
 	check "webhook key not listed as excluded" lacks "$OUTPUT" "] groupironman.discordWebhook"
+	check "our session keys kept" has_line "$f" "combatvitals.skillingSessionCount=SESSION-COUNT-OURS"
+	check "our session reset kept" has_line "$f" "combatvitals.skillingSessionReset=SESSION-RESET-OURS"
+	check "our autoResetSession kept" has_line "$f" "combatvitals.autoResetSession=AUTO-RESET-OURS"
+	check "our session keys not listed as excluded" lacks "$OUTPUT" "] combatvitals."
 }
 
 t_override_applied() {
 	run --board "$T/board.properties" --base "$T/base.properties"
-	check "match game volume off" has_line "$OUTD/ship-dev.properties" "combatvitals.matchGameVolume=false"
-	check "only once" [ "$(grep -c '^combatvitals.matchGameVolume=' "$OUTD/ship-dev.properties")" = 1 ]
-	check "reported" contains "$OUTPUT" "Override applied: combatvitals.matchGameVolume"
+	check "follow game volume off" has_line "$OUTD/ship-dev.properties" "combatvitals.alertFollowGameVolume=false"
+	check "only once" [ "$(grep -c '^combatvitals.alertFollowGameVolume=' "$OUTD/ship-dev.properties")" = 1 ]
+	check "reported" contains "$OUTPUT" "Override applied: combatvitals.alertFollowGameVolume"
 	# absent in the Board's export: still set
-	grep -v matchGameVolume "$T/board.properties" > "$T/b2.properties"
+	grep -v alertFollowGameVolume "$T/board.properties" > "$T/b2.properties"
 	run --board "$T/b2.properties"
-	check "added when absent" has_line "$OUTD/ship-dev.properties" "combatvitals.matchGameVolume=false"
+	check "added when absent" has_line "$OUTD/ship-dev.properties" "combatvitals.alertFollowGameVolume=false"
 }
 
 t_all_our_plugins_on() {
@@ -170,7 +180,7 @@ t_all_our_plugins_on() {
 t_values_never_printed() {
 	run --board "$T/board.properties" --base "$T/base.properties"
 	local v
-	for v in SECRET-HOOK-123 BOARD-GIM-VALUE BASE-CORE-WINS ACCOUNT-HASH-VALUE ACCOUNT-NAME-VALUE TOKEN-VALUE-BOARD SESSION-VALUE-BASE BASE-DINK-HOOK; do
+	for v in SECRET-HOOK-123 BOARD-GIM-VALUE BASE-CORE-WINS ACCOUNT-HASH-VALUE ACCOUNT-NAME-VALUE TOKEN-VALUE-BOARD SESSION-VALUE-BASE BASE-DINK-HOOK PAIRING-TOKEN-SECRET; do
 		check "$v not printed" lacks "$OUTPUT" "$v"
 	done
 	run --board "$T/board.properties" --base "$T/base.properties" --dry-run
@@ -220,7 +230,7 @@ t_override_target_missing_fails() {
 public class CombatVitalsPlugin extends Plugin {}'
 	run --board "$T/board.properties"
 	check "fails when the item is not in source" [ "$RC" != 0 ]
-	check "says which" contains "$OUTPUT" "Match game volume"
+	check "says which" contains "$OUTPUT" "Follow game volume"
 }
 
 t_bad_input() {
