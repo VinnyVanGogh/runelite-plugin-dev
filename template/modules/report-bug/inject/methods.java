@@ -41,6 +41,10 @@
 		for (String full : configManager.getConfigurationKeys(prefix))
 		{
 			String key = full.substring(prefix.length());
+			if (key.contains("rsprofile.") || key.contains("."))
+			{
+				continue; // profile-scoped or nested keys are not this plugin's own settings
+			}
 			settings.put(key, configManager.getConfiguration(__CLASS_PREFIX__Config.GROUP, key));
 		}
 		return settings;

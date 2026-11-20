@@ -97,6 +97,28 @@ public class __CLASS_PREFIX__BugReportTest
 	}
 
 	@Test
+	public void logLinesAreRedacted()
+	{
+		__CLASS_PREFIX__BugReport.Inputs in = inputs();
+		in.recentLog = List.of(
+			"WARN post https://discord.com/api/webhooks/123/abcSECRET failed",
+			"WARN Authorization: Bearer abc123SECRET",
+			"WARN GET https://example.com/x?user=bob&sig=SECRETSIG");
+		String report = __CLASS_PREFIX__BugReport.build(in, GSON);
+		assertFalse(report, report.contains("abcSECRET"));
+		assertFalse(report, report.contains("abc123SECRET"));
+		assertFalse(report, report.contains("SECRETSIG"));
+	}
+
+	@Test
+	public void camelCaseKeySettingsAreRedacted()
+	{
+		assertTrue(__CLASS_PREFIX__BugReport.isSecret("groupKey", "x", List.of()));
+		assertTrue(__CLASS_PREFIX__BugReport.isSecret("sessionId", "x", List.of()));
+		assertFalse(__CLASS_PREFIX__BugReport.isSecret("showOverlay", "true", List.of()));
+	}
+
+	@Test
 	public void inviteIsARealDiscordLink()
 	{
 		assertTrue(__CLASS_PREFIX__BugReport.DISCORD_INVITE.startsWith("https://discord.gg/"));

@@ -35,13 +35,20 @@ final class __CLASS_PREFIX__BugReport
 	 * of a report; under-redacting leaks a webhook.
 	 */
 	private static final Pattern SECRET_KEY = Pattern.compile(
-		"webhook|token|secret|password|passphrase|credential|apikey|api_key|auth|group.?(key|id|code)|(^|[^a-z])key($|[^a-z])|url$",
+		"webhook|hook|token|secret|password|passphrase|pass$|pin$|credential|cookie|session|apikey|api_key|auth|group.?(key|id|code)|(^|[^a-z])key($|[^a-z])|[a-z]Key($|[A-Z])|url$",
 		Pattern.CASE_INSENSITIVE);
 
 	/** A value that is a secret whatever its key is called. */
 	private static final Pattern SECRET_VALUE = Pattern.compile(
 		"discord(app)?\\.com/api/webhooks|hooks\\.slack\\.com|Bearer\\s+\\S+",
 		Pattern.CASE_INSENSITIVE);
+
+	private static final Pattern LOG_SECRET = Pattern.compile(
+		"https?://(discord(app)?\\.com/api/webhooks|hooks\\.slack\\.com)\\S*|Bearer\\s+\\S+"
+			+ "|(token|secret|password|apikey|api_key|auth)=\\S+",
+		Pattern.CASE_INSENSITIVE);
+
+	private static final Pattern QUERY_STRING = Pattern.compile("\\?[^\\s]+");
 
 	private __CLASS_PREFIX__BugReport()
 	{
@@ -83,11 +90,22 @@ final class __CLASS_PREFIX__BugReport
 			sb.append("**Recent warnings/errors**\n```\n");
 			for (String line : in.recentLog)
 			{
-				sb.append(line).append('\n');
+				sb.append(redactLine(line)).append('\n');
 			}
 			sb.append("```\n");
 		}
 		return fit(sb.toString());
+	}
+
+	/** Log lines can carry webhook urls, bearer tokens and url query strings. */
+	static String redactLine(String line)
+	{
+		if (line == null)
+		{
+			return "";
+		}
+		String out = LOG_SECRET.matcher(line).replaceAll(REDACTED);
+		return QUERY_STRING.matcher(out).replaceAll("?" + REDACTED);
 	}
 
 	/** Same keys, secrets replaced. Sorted so two reports diff cleanly. */
