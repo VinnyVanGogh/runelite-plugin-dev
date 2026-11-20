@@ -51,7 +51,10 @@ warning=This plugin can post your own events to a Discord webhook you enter. Thi
 ```
 
 Neither has been through review yet; record the reviewer's response in
-`LESSONS.md` row 4 when one does.
+`LESSONS.md` row 4 when one does. Counter-precedent: `shooting-stars-commands`
+(`9b2fc0ad`) reaches a third-party API from an off-by-default toggle with the
+config warning string and ships no manifest `warning=`; a plugin whose
+network call is optional and off by default may not need one either.
 
 ## Reading the index for other purposes
 

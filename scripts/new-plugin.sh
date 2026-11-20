@@ -11,7 +11,7 @@
 #   --description TEXT   one-line description for the manifest
 #   --tags a,b,c         Plugin Hub search tags
 #   --package PKG        java package (default com.<author-slug>.<slug-nodash>)
-#   --with a,b,c         modules: overlay, http, pure-logic, inventory, stats, storage
+#   --with a,b,c         modules: overlay, http, pure-logic, inventory, stats, storage, support
 #   --runelite VERSION   pin a runelite-client version (default: latest published)
 #   --no-git             skip git init and the first commit
 #
