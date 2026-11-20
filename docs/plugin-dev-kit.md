@@ -1,0 +1,401 @@
+# Plugin Dev Kit — Standalone RuneLite QA, Checklists & Scenarios Plugin
+
+**Status:** Design Specification (`RUNELITE-483` / `task-f689bd97`)  
+**Date:** 2026-11-19  
+**Target Plugin Repo:** `~/Documents/dev/runelite_plugins/10-plugins-owned/plugin-dev-kit-plugin` (scaffolded via `scripts/new-plugin.sh`)  
+**Slug / `@ConfigGroup` / `internalName`:** `plugin-dev-kit` *(frozen from v1.0.0)*
+
+---
+
+## 0. Executive Summary
+
+Today, our manual testing harness (**Scenarios (dev)**, `template/core/SCENARIOS.md`) is copied as **17 Java files and 11 JSON files (~2,500 lines)** into `src/test` of each plugin repository. Maintaining seven copies across our owned plugins already caused version drift (`PR #3` vs `PR #5`), ~20-turn port tasks per plugin, and cannot load inside sideloaded JARs built by `scripts/dev-loader.sh` (`./gradlew jar` excludes `src/test`). Worse, it only injects synthetic events—it gives the tester no structured checklist to work through in-game and no automatic capture of what the game and plugin were actually doing in the seconds before a check failed.
+
+**Plugin Dev Kit** replaces those per-repo `src/test` copies with **one standalone, Plugin Hub-compliant RuneLite plugin** (`Plugin Dev Kit`) housing two modes in a single 225 px sidebar:
+
+1. **Checklists (QA & Failure Recorder):** Paste one or more JSON checklists from the clipboard (supporting multiple concatenated or Markdown-fenced JSON chunks in a single paste) or load from disk via `Filepath.Chooser`. As you test in-game, a bounded ring buffer continuously records the **last *N* seconds (default 10 s)** of **local-player-only** game events and opted-in plugin/overlay telemetry. Clicking **Fail** on any step immediately freezes the preceding 10 s buffer, captures a next-frame canvas screenshot (`DrawManager`), attaches your failure note, scrubs all player names, and writes an exportable JSON + Markdown bug report to `.runelite/plugin-data/plugin-dev-kit/results/`.
+2. **Scenarios (Synthetic Event Driver):** The existing Scenarios + Paste JSON + Saved Scenarios harness (`RUNELITE-227`, `RUNELITE-424`), moved out of per-plugin `src/test` into Plugin Dev Kit, targeting any chosen plugin via a private `EventBus` (zero target-plugin code for core RuneLite events) and `PluginMessage` (`namespace = "plugin-dev-kit"` for plugin-specific kinds, sub-subscribers, `DryRun` output wrapping, and state probes).
+
+---
+
+## 1. Research Phase: Existing Work, Code Map & Verified Assumptions
+
+### 1.1 Existing Work Audit
+
+| Reference | Repo / PR / Task | What Exists & How Plugin Dev Kit Builds on It |
+| --- | --- | --- |
+| `RUNELITE-227` (`task-0714f81c`) | `runelite-plugin-dev#3` (`67b8266`) | Built the original `src/test` Scenarios sidebar, `ScenarioParser`, `Paste JSON`, `ScenarioStore` (`Filepath`), and 6 built-in JSON scenarios. Reused directly as the Scenarios engine. |
+| `RUNELITE-424` (`task-69a8cd61`) | `runelite-plugin-dev#5` (`a505d3b`) | Added `PrivateBus` (single-plugin targeting without reflection), `DryRun` (off by default so real webhooks stay real unless toggled), 225 px 2×2 button grids, and 5 Discord showcase scenarios (`07..11`). Preserved verbatim in behavior. |
+| `task-e33b3ce5` + PRs `#4, #6, #7, #8` | `scripts/dev-loader.sh`, `scripts/publish-runelite-share.sh` | Builds every repo under `~/Documents/dev/runelite_plugins/10-plugins-owned/` at newest `main`, sideloads `*.jar` into `~/.runelite/sideloaded-plugins/`, and mirrors to `/Users/Shared/RuneLite/plugins` + `~/Shared/RuneLite/plugins`. Placing `plugin-dev-kit-plugin` in `10-plugins-owned/` gives automatic multi-plugin loading and Windows/VM distribution. |
+| `RUNELITE-217` (`task-cadd4adb`) | `runelite-plugin-dev#2` (`e44270c`), `docs/runelite/hub-rules.md` | Catalogued all 26 automated bot (`reviewbot` / `plugin-hub-tooling`) and maintainer rules (`R01`–`R26`). Drives every API choice in §4. |
+| Per-plugin Scenario rollouts | `RUNELITE-437` (`Build Guard` PR #10, merged), `RUNELITE-438` (`Bank Views` PR #12, merged), `RUNELITE-441` (`Quest Route` PR #36, merged); pending: `RUNELITE-433` (`Combat Vitals`), `RUNELITE-435` (`GIM Utilities`), `RUNELITE-439` (`Return Sets`), `RUNELITE-440` (`Player Compare`) | Three plugins merged the 2,500-line `src/test` copy; four have not merged yet. **Superseding the four unmerged rollout tasks immediately saves ~9,500 lines of duplicate test code.** |
+
+### 1.2 Code Map (`file:line` References)
+
+| Component Today | Location | Role in Plugin Dev Kit Migration |
+| --- | --- | --- |
+| Plugin entrypoint & owner lookup | `template/core/src/test/java/__PKGPATH__/scenarios/ScenariosPlugin.java:30-126` | Moves to `PluginDevKitPlugin.java` in `plugin-dev-kit-plugin/src/main/java/...`; discovers all loaded plugins dynamically via `PluginManager.getPlugins()`. |
+| Sidebar Swing UI (225 px safe) | `template/core/src/test/java/__PKGPATH__/scenarios/ScenarioPanel.java:31-336` | Evolves into `PluginDevKitPanel.java` with top mode switch (`Checklists` \| `Scenarios`), shared Target picker, `Dry run` checkbox, and log pane. |
+| Single-plugin isolated bus | `template/core/src/test/java/__PKGPATH__/scenarios/PrivateBus.java:17-56` | Kept for Tier 1 core RuneLite event delivery (`new EventBus().register(targetPlugin)`, zero reflection). |
+| Output dry-run wrapper | `template/core/src/test/java/__PKGPATH__/scenarios/DryRun.java:16-62` | Kept; controlled across classloaders via `PluginMessage("plugin-dev-kit", "dry-run", ...)` instead of a per-classloader static singleton. |
+| Core event factories & constants | `template/core/src/test/java/__PKGPATH__/scenarios/CoreKinds.java:29-120`, `EventKinds.java:17-100`, `Fields.java:19-217` | Kept in `plugin-dev-kit`; extended with `gameval` constants (`ItemID`, `InterfaceID`, `InventoryID`). |
+| Scenario JSON parser & expect model | `template/core/src/test/java/__PKGPATH__/scenarios/ScenarioParser.java:34-328`, `Scenario.java:7-49` | Refactored for `src/main` Hub compliance (see §4.3: `@Inject Gson`, `getResourceAsStream` index, no `java.nio.*` or `JarURLConnection`). `Scenario.Expect` (`Scenario.java:32-48`) bridges into Checklist probes. |
+| Sandboxed `Filepath` storage | `template/core/src/test/java/__PKGPATH__/scenarios/ScenarioFiles.java:20-139`, `ScenarioStore.java:16-91`, `template/modules/storage/src/__CLASS_PREFIX__Files.java:20-85` | Unified into `DevKitStorage` (`scenarios/`, `checklists/`, `results/` under `getPluginDirectory()`), removing `java.nio.charset.StandardCharsets` and `java.nio.file.StandardCopyOption` to satisfy `R02`. |
+| Sub-bus registration pattern | `group-ironman-plugin/.../GroupIronmanPlugin.java:154` (`eventBus.register(group)`), `GimEventKinds.java:22-72` | Explains why `PrivateBus.register(plugin)` alone misses child subscribers like `GroupService`—solved by Tier 2 `PluginMessage` forwarding (§2.3). |
+| Next-frame screenshot pattern | `group-ironman-plugin/.../GroupEventEngine.java:156` (`@Inject DrawManager`), `docs/runelite/hub-rules.md:114` (`R13`) | Used on checklist step `Fail` to capture the rendered canvas without `java.awt.Robot`. |
+| Hub compliance gates | `scripts/preflight.sh:34-312`, `template/core/src/test/java/__PKGPATH__/HubRulesTest.java:26-109`, `docs/runelite/hub-rules.md:100-128` | Enforces all `R01`–`R26` constraints on `plugin-dev-kit-plugin`. |
+
+### 1.3 Verified Facts vs. Unverified Assumptions
+
+| Claim / Mechanism | Status | Evidence / Verification Method |
+| --- | --- | --- |
+| `--developer-mode` loads all `*.jar` in `~/.runelite/sideloaded-plugins/` | **Verified** | `README.md:201` (`PluginManager.java:79, 266-301`). Even `./gradlew run` inside an individual plugin repo loads sideloaded `plugin-dev-kit.jar` automatically. |
+| Each sideloaded/Hub plugin runs in its own `PluginClassLoader` | **Verified** | `README.md:204` (`PluginClassLoader.java`). Static singletons like `DryRun.shared()` do not cross plugin JARs; `PluginMessage` (`Map<String, Object>`) does (`api-traps.md:9-32`). |
+| `@PluginDescriptor(developerPlugin = true)` prevents loading in non-dev clients and is rejected on the Plugin Hub | **Verified** | `PluginManager.java` skips `developerPlugin()` when `!developerMode`; Hub plugins must load for standard users. Plugin Dev Kit omits `developerPlugin = true`. |
+| Guice binds `@Inject @Named("developerMode") boolean developerMode` in `runelite-client` | **Verified** | Bound in `RuneLiteModule` and injected by core plugins (`PartyPlugin`, `ClueScrollPlugin`). Used to gate synthetic `EventBus` injection in standard clients. |
+| `import java.nio.charset.StandardCharsets` in `src/main` triggers StayPoint / Hub `R02` file-I/O flag | **Verified** | Caught live in `RUNELITE-437` (`task-ba9c33de`, `LampCatalogue.java:10`) and `runelite/plugin-hub#20149` (`docs/runelite/hub-rules.md:103, 137`). Use `"UTF-8"` charset names in `src/main`. |
+| Exact method signatures on `net.runelite.client.util.Filepath.Chooser` in `runelite-client` 1.13.6 | **Unverified (check at T1 start)** | `Filepath.Chooser` is confirmed in `example-plugin/AGENTS.md:42` and `hub-rules.md:103, 212` as the mandatory replacement for `JFileChooser`, but exact static/builder method names must be inspected via `javap -cp <gradle-cache>/client-1.13.6.jar net.runelite.client.util.Filepath\$Chooser` at the start of Build Task T1. |
+
+---
+
+## 2. Plugin Shape, Modes & Cross-Plugin Connection
+
+### 2.1 One Standalone Plugin, Sideload + Plugin Hub Ready
+
+* **Repository:** `~/Documents/dev/runelite_plugins/10-plugins-owned/plugin-dev-kit-plugin`
+* **Display Name:** `Plugin Dev Kit` (replaces `Scenarios (dev)`)
+* **Descriptor:**
+  ```java
+  @PluginDescriptor(
+      name = "Plugin Dev Kit",
+      internalName = "plugin-dev-kit",
+      description = "QA checklists with 10s local event capture on failure, plus developer scenario injection",
+      tags = {"developer", "testing", "checklist", "qa", "scenarios", "debug"}
+  )
+  ```
+* **Why `developerPlugin = true` is NOT set:** Setting `developerPlugin = true` makes `PluginManager` skip the plugin entirely in normal RuneLite clients and is rejected by Plugin Hub maintainers. Omitting it allows **any plugin author or community tester** to install `Plugin Dev Kit` from the Plugin Hub, paste a JSON checklist, test in-game, and export failure bundles without launching `--developer-mode`.
+* **Mode safety across Hub vs. `--developer-mode`:**
+  * **Checklists + 10 s Failure Recorder:** Active in **both** standard Plugin Hub clients and `--developer-mode` clients.
+  * **Scenarios (synthetic event injection):** Enabled when `@Inject @Named("developerMode") boolean developerMode` is `true` (which is always `true` under `./gradlew run`, `scripts/dev-loader.sh`, and sideloaded plugins). When `developerMode == false`, the Scenarios tab displays an informational banner explaining that synthetic `EventBus` event injection requires `--developer-mode` so regular players cannot spoof fake drops or 99s into Loot Tracker, Collection Log, Dink, or Wise Old Man.
+
+### 2.2 Sidebar Layout (225 px Width Budget)
+
+```
++-----------------------------------+
+| Plugin Dev Kit                    |
+| Target: [ GIM Utilities       v ] |
+| [ ] Dry run outputs  (dev mode)   |
+| [  Checklists  ] [  Scenarios   ] |
++-----------------------------------+
+| (Checklists Mode)                 |
+| [ GIM Storage Smoke (4/7)     v ] |
+| [Paste] [File] [Export] [Reset]   |
+| Tag: [ All v ]  Rec: 10s (142 ev) |
+| --------------------------------- |
+| [✓] 1. Open group storage         |
+| [✗] 2. Deposit 100 sharks         |
+|     Expect: Net +100 shown        |
+|     Note: "Count stayed at 0"     |
+|     Saved: step-2-fail.png/.json  |
+| [ ] 3. Close storage -> webhook   |
+|     [Pass] [Fail (10s)] [Skip]    |
++-----------------------------------+
+| Recent local actions (collapsible)|
+| -0.8s Menu: Deposit-All -> Shark  |
+| -0.6s Container 516: +100 Shark   |
++-----------------------------------+
+```
+
+All button rows use `GridLayout(1, 4, 3, 3)` or `GridLayout(2, 2, 4, 4)` with `Insets(2, 2, 2, 2)` (`LESSONS.md` #16) so labels never truncate to `"Ex..."` at RuneLite's fixed 225 px sidebar width.
+
+### 2.3 How Target Plugins Connect: Two-Tier Hybrid (`PrivateBus` + `PluginMessage`)
+
+```mermaid
+flowchart TD
+    PDK["Plugin Dev Kit (PluginClassLoader A)"]
+    EB["Client EventBus (runelite-client)"]
+    PB["PrivateBus (new EventBus())"]
+    P1["Any Plugin — Zero Hooks (e.g. Third-Party Hub Plugin)"]
+    P2["Cooperating Plugin + DevKitBridge (e.g. GIM Utilities, ClassLoader B)"]
+
+    EB -->|"Local player game events"| PDK
+    PDK -->|"Tier 1: Core events (Chat, Stat, Container, Varbit, Widget)"| PB
+    PB -->|"@Subscribe methods on Plugin class"| P1
+    PDK <-->|"Tier 2: PluginMessage ('plugin-dev-kit')"| EB
+    EB <-->|"Custom kinds, child subscribers, DryRun, logs, state probes"| P2
+```
+
+#### Tier 1 — Zero-Modification `PrivateBus` (Works with Any Plugin)
+* `PluginDevKitPlugin` populates the **Target** dropdown via `@Inject PluginManager` (`pluginManager.getPlugins()`, displaying `Plugin#getName()`—public API, zero reflection).
+* When a scenario fires core RuneLite events (`chat`, `stat`, `container`, `varbit`, `varp`, `widgetLoaded`, `widgetClosed`, `userPart`) with **Target = `<Plugin>`**, `PluginDevKitPlugin` posts them on `clientThread` to a dedicated `new EventBus()` with only that `Plugin` instance registered (`PrivateBus.java:38-45`).
+* **Limitation:** `PrivateBus` only reaches `@Subscribe` methods declared on the `Plugin` subclass itself—not helper services the plugin separately passed to `eventBus.register(...)` (such as `GroupIronmanPlugin.java:154` registering `GroupService`), nor plugin-private event classes (`GimEventKinds.java:35-39`). Tier 2 solves both cleanly.
+
+#### Tier 2 — `PluginMessage` Protocol (`namespace = "plugin-dev-kit"`)
+Because each sideloaded or Hub plugin runs in an isolated `PluginClassLoader`, custom classes and static singletons (`DryRun.shared()`) cannot cross JAR boundaries without reflection (which is an automatic Hub rejection, `R06`). Instead, cooperating plugins include a ~60-line `DevKitBridge` subscriber using `net.runelite.client.events.PluginMessage` with plain `Map<String, Object>` payloads (`String`, `Number`, `Boolean`, `List`, `Map` only):
+
+| Message `name` | Direction | Payload Keys (`Map<String, Object>`) | Purpose |
+| --- | --- | --- | --- |
+| `discover` | Dev Kit → All | `version` (`1`) | Broadcast on `PluginDevKitPlugin.startUp()` and *Reload*; invites loaded bridges to announce capabilities. |
+| `register` | Target → Dev Kit | `plugin` (slug), `displayName`, `configGroup`, `kinds` (`List<Map>` of `{kind, fields, example}`), `probes` (`List<String>`), `supportsDryRun` (`Boolean`) | Registers plugin-specific scenario kinds (merged into the *Kinds* reference and validator for that target) and named state probes. |
+| `fire-step` | Dev Kit → Target | `target` (slug), `kind` (`String`), `fields` (`Map<String, Object>`), `dryRun` (`Boolean`) | Delivers either a custom kind (e.g. `groupEvent`) OR forwards a core event into child subscribers (`GroupService`) inside the target plugin's own classloader. |
+| `dry-run` | Dev Kit → Target | `target` (slug or `"*"`), `enabled` (`Boolean`) | Flips the target plugin's local `DryRun` switch on or off. |
+| `dry-run-skipped` | Target → Dev Kit | `plugin` (slug), `output` (`"Discord webhook"`), `summary` (`String`) | Appends `"dry run: Discord webhook not sent: ..."` to the Dev Kit log and 10 s recorder. |
+| `log` | Target → Dev Kit | `plugin` (slug), `source` (`"plugin"` \| `"overlay"`), `level` (`"DEBUG"` \| `"WARN"`), `message` (`String`) | Feeds structured plugin state transitions and overlay readout summaries into the 10 s failure ring buffer. |
+| `probe-request` | Dev Kit → Target | `target` (slug), `requestId` (`String`) | Sent synchronously on `clientThread` when a checklist step is marked `Fail` (or when checking structured `expect.probe`). |
+| `probe-response` | Target → Dev Kit | `plugin` (slug), `requestId` (`String`), `probes` (`Map<String, List<String>>`) | Returns current tick-snapshot / overlay lines (matching `Scenario.Expect.probe`) to attach to the failure bundle. |
+
+> **Security & Threat Model (`DevKitBridge` in `src/main`):**  
+> Putting `DevKitBridge` (~60 lines, `<800` tokens) in `src/main` means sideloaded JARs built by `scripts/dev-loader.sh` (`./gradlew jar`) work with Plugin Dev Kit out of the box. To prevent a malicious third-party Hub plugin from posting `PluginMessage("plugin-dev-kit", "fire-step")` in a regular player's client (which could otherwise spoof fake Twisted Bow webhooks to a user's Discord), **`DevKitBridge` MUST gate `fire-step` and `dry-run` on `@Inject @Named("developerMode") boolean developerMode`** (`if (!developerMode) return;`). Read-only `log` / `probe-response` emissions carry no secrets and scrub RSNs.
+
+---
+
+## 3. Checklists Mode: JSON Schema, Multi-Chunk Paste, File Load & Export
+
+### 3.1 Checklist JSON Schema (`plugin-dev-kit.checklist/v1`)
+
+```json
+{
+  "schema": "plugin-dev-kit.checklist/v1",
+  "id": "bank-views-grouped-smoke",
+  "title": "Bank Views: Grouped Views & Tag Export",
+  "targetPlugin": "bank-views",
+  "description": "Verify grouped bank tabs, search clipping, and Bank Tag Layout export.",
+  "tags": ["bank", "ui", "smoke"],
+  "steps": [
+    {
+      "id": "bv-01",
+      "text": "Open the bank and click the 'By Value' view button in the top bar.",
+      "expect": "Items sort highest stack value first; no Withdraw menu actions are added or altered.",
+      "tags": ["bank", "overlay"]
+    },
+    {
+      "id": "bv-02",
+      "text": "Click 'Export Setup to Bank Tag' on an existing custom setup.",
+      "expect": {
+        "text": "Prompt offers Overwrite / Rename / Cancel; layout grid uses 8 columns.",
+        "events": ["WidgetLoaded(12)"],
+        "probe": { "name": "activeView", "contains": "By Value" }
+      },
+      "tags": ["export", "bank-tags"],
+      "scenario": "01-bank-visit"
+    }
+  ]
+}
+```
+
+#### Field Specification
+
+| Field | Required | Type | Validation & Behavior |
+| --- | --- | --- | --- |
+| `schema` | Optional | `String` | Defaults to `"plugin-dev-kit.checklist/v1"`; refuses unknown major versions with a clear message. |
+| `id` | **Yes** | `String` | Slug (`[a-z0-9][a-z0-9-_]{0,63}`); used as filename (`<id>.json`) and result folder key. |
+| `title` | **Yes** | `String` | Non-empty display title shown in the checklist dropdown. |
+| `targetPlugin` | **Yes** | `String` | Plugin slug (`"gim-utilities"`), display name (`"GIM Utilities"`), or `"*"` (any plugin). Auto-selects the Target dropdown when loaded. |
+| `description` | Optional | `String` | Shown in a 2-line header summary above the step list. |
+| `tags` | Optional | `List<String>` | Checklist-level tags merged into the tag filter dropdown. |
+| `steps` | **Yes** | `List<Step>` | Non-empty list (`1..200` steps). |
+| `steps[].id` | **Yes** | `String` | Unique within the checklist (`"bv-01"`, `"1"`, etc.). |
+| `steps[].text` | **Yes** | `String` | Action the human tester performs in-game. |
+| `steps[].expect` | **Yes** | `String` or `Object` | Either a plain human-readable expectation string, or `{ "text": "...", "events": ["..."], "probe": {"name": "...", "contains"\|"absent"\|"count": ...} }`. When `events` or `probe` is present, the UI shows a subtle live badge (`seen` / `not seen in last 10s`) so the tester immediately sees whether the game fired what they saw on screen. |
+| `steps[].tags` | Optional | `List<String>` | Per-step tags (`["pvp", "bank", "regression"]`) for filtering visible steps. |
+| `steps[].scenario` | Optional | `String` | In `--developer-mode`, shows a small `Seed` button on the step that runs the named Scenario to set up state before manual verification. |
+
+### 3.2 Multi-Chunk Clipboard Paste (`ChecklistChunkParser`)
+
+AI assistants, PR bodies, and StayPoint Ship Review comments routinely output **several JSON checklists in a single message**—either back-to-back, inside a JSON array, or wrapped in multiple Markdown code fences. Clicking **Paste** reads `Toolkit.getDefaultToolkit().getSystemClipboard()` (or opens a paste dialog if clipboard access fails) and runs `ChecklistChunkParser.parseAll(String raw)`:
+
+1. **Markdown Fence Extraction (if ```` ``` ```` is present):** Extracts the contents of every ```` ```json ... ``` ```` (and untagged ```` ``` ... ``` ```` whose trimmed body starts with `{` or `[`), ignoring surrounding prose headings. If no fences exist, scans the entire input string.
+2. **Top-Level JSON Value Splitting:** Within each segment, a character-level JSON framing scanner (tracking `{}` / `[]` depth while respecting `"..."` string literals and `\"` / `\\` escapes, zero regex recursion) slices sequential root values:
+   * `{...}\n{...}` (concatenated / NDJSON objects) → *N* checklist chunks.
+   * `[{...}, {...}]` (top-level JSON array) → unwraps each element as a checklist chunk.
+   * `{"checklists": [{...}, {...}]}` (envelope object) → unwraps `checklists` array.
+3. **All-or-Nothing Validation:** Every extracted chunk is validated before any checklist is saved. Errors pinpoint both chunk and step:  
+   `chunk 2 ("gim-deaths"), step 3 ("d-03"): missing required field 'expect'`.
+4. **Persistence & Deduplication:** Validated checklists are saved atomically to `.runelite/plugin-data/plugin-dev-kit/checklists/<id>.json` and added to the picker (`"Imported 3 checklists (19 steps total)."`). Re-pasting an existing `id` updates step definitions while preserving `PASSED`/`FAILED` marks on unchanged step IDs (with a *Reset marks* button beside the picker).
+
+### 3.3 Loading from File & Exporting Results (`JSON` + `Markdown`)
+
+* **Load from File:** Uses `Filepath.Chooser` (never `JFileChooser`, `R02`) to import `.json` or `.md` files containing one or more checklist chunks.
+* **Auto-Saved Progress:** Checking `Pass`, `Fail`, or `Skip` persists current run state to `.runelite/plugin-data/plugin-dev-kit/results/<checklist-id>/latest.json` off the client thread so restarting the client mid-session keeps every mark and note.
+* **Export Formats (Saved to Disk + One-Click Copy to Clipboard):**
+  1. **`results.json` (`plugin-dev-kit.results/v1`):** Machine-readable summary (`checklistId`, `title`, `targetPlugin`, `pluginVersion`, `runeliteVersion`, `startedAt`, `completedAt`, `counts: {passed, failed, skipped, untested}`, per-step status, tester note, screenshot relative filename, probe results, and the full 10 s `events` array for every failed step).
+  2. **`results.md`:** Ready to paste directly into a StayPoint task comment or GitHub issue:
+     ```markdown
+     ## QA Checklist Report: Bank Views — Grouped Views & Tag Export (`bank-views`)
+     - **Result:** 5 passed, 1 failed, 0 skipped (RuneLite 1.13.6 · 2026-11-19T22:10:00Z)
+
+     | Step | Status | Note |
+     | --- | --- | --- |
+     | `bv-01` Open bank & click 'By Value' | PASS | — |
+     | `bv-02` Export Setup to Bank Tag | **FAIL** | Count stayed at 0 after deposit |
+
+     ### Failed Step `bv-02` — Last 10.0s Event Trace (Local Player Only)
+     - **Screenshot:** `results/bank-views-grouped-smoke/bv-02-fail.png`
+     - `T-2.41s` `[tick 418]` `WidgetLoaded` group=`12` (`BANKMAIN`)
+     - `T-0.82s` `[tick 421]` `MenuOptionClicked` option=`Deposit-All` target=`Shark` action=`CC_OP`
+     - `T-0.60s` `[tick 421]` `ItemContainerChanged` container=`516` (`LOOTING_BAG`): `+100x Shark (385)`
+     - `T-0.58s` `[tick 421]` `PluginLog` (`bank-views/overlay`): `activeView=BY_VALUE items=0`
+     ```
+
+---
+
+## 4. Recorder: 10-Second Ring Buffer, Failure Snapshot & Privacy
+
+### 4.1 Ring Buffer Architecture & Memory Bound
+
+* **Window & Capacity:** Configurable `@ConfigItem` `windowSeconds` (default `10`, `@Range(min = 3, max = 30)`) backed by a pre-allocated circular array `RecordedEvent[2048]` (`MAX_ENTRIES = 2048`, worst-case memory `< 450 KB`).
+* **Eviction:** Events older than `nowNanos - windowNanos` are filtered out on snapshot read, and writes overwrite the oldest slot in `O(1)` with zero collection resizing.
+* **Threading:** Game event subscribers run on RuneLite's client thread and write pre-scrubbed immutable `RecordedEvent` records under a lightweight lock (uncontended except on the rare click of `Fail` or UI refresh). Zero work runs per frame (`Overlay.render()` is not used).
+* **Login Baseline Coalescing (`LESSONS.md` #8):** Logging in, hopping worlds, or switching profiles replays ~400 varbits and 23 `StatChanged` events in 1–2 ticks. A `LoginBaselineGate` (`GameState != LOGGED_IN`, account-hash change, `RuneScapeProfileChanged`, plus 2 settle ticks) coalesces login-sync bursts into a single summary entry (`LoginSyncBaseline: 23 stats, 418 varbits seeded`) so a world hop never evicts real pre-hop events or floods the failure trace.
+
+### 4.2 Captured Event Streams (Local Player Only)
+
+| Stream | RuneLite Event / Hook | Local-Player & Privacy Filter | Recorded Fields |
+| --- | --- | --- | --- |
+| **Chat messages** | `ChatMessage` | **Drops all human chat** (`PUBLICCHAT`, `MODCHAT`, `PRIVATECHAT`, `PRIVATESOUT`, `FRIENDSCHAT`, `CLAN_CHAT`, `CLAN_GIM_CHAT`, `TRADE`). Records only game/engine/plugin messages (`GAMEMESSAGE`, `SPAM`, `ENGINE`, `CONSOLE`, `MESBOX`, `DIALOG`, `*_EXAMINE`, system broadcasts) with RSNs scrubbed. | `type`, scrubbed `message` |
+| **Varbit / Varp** | `VarbitChanged` | Local player state by definition; coalesced during login sync. | `varbitId`, `varpId`, `oldValue -> newValue` (via compact `int -> int` delta map) |
+| **Skill stats** | `StatChanged` | Local player state by definition; coalesced during login sync. | `skill`, `level`, `boostedLevel`, `xp`, `xpDelta` |
+| **Item containers** | `ItemContainerChanged` | Local player containers (`INVENTORY`, `EQUIPMENT`, `BANK`, `LOOTING_BAG`, `INV_GROUP_TEMP`). Computes **item delta** against previous snapshot instead of dumping 800 bank slots. | `containerId` (+ constant name), `added` (`+qty item`), `removed` (`-qty item`), `totalSlots` |
+| **Animations** | `AnimationChanged` | **Hard gate:** `if (e.getActor() != client.getLocalPlayer()) return;` — never records NPC, boss, or other players' animations. | `oldAnimId -> newAnimId` |
+| **Hitsplats** | `HitsplatApplied` | **Hard gate:** `if (e.getActor() != client.getLocalPlayer()) return;` — never records PvP targets or NPCs. | `hitsplatType`, `amount`, `isMine` |
+| **Widgets** | `WidgetLoaded`, `WidgetClosed` | Local client UI groups only. | `opened` \| `closed`, `groupId` (+ `InterfaceID` name where known) |
+| **Menu clicks** | `MenuOptionClicked` | Fired only for the local player's clicks. If `MenuAction` targets a player (`PLAYER_*_OPTION`, `WIDGET_TARGET_ON_PLAYER`, `RUNELITE_PLAYER`), replaces `menuTarget` with `"<other-player>"`. Strips `<col=...>` tags. | `menuOption`, scrubbed `menuTarget`, `menuAction`, `id`, `param0`, `param1` |
+| **Plugin & overlay logs** | `PluginMessage` (`plugin-dev-kit` / `log`, `dry-run-skipped`, `probe-response`) | Accepted from target plugin; RSN scrubber applied to message text. | `plugin`, `source` (`plugin` \| `overlay`), `level`, scrubbed `message` |
+| **Target config changes** | `ConfigChanged` | Filtered to target plugin's `@ConfigGroup` (`"plugin-dev-kit"` + selected target). **Redacts values** for any key matching `(?i).*(webhook\|token\|secret\|password\|key\|auth\|url).*`. | `group`, `key`, `value` (or `"<redacted>"`) |
+
+### 4.3 Exact `Fail` Snapshot Sequence
+
+When the user clicks **`Fail`** on checklist step `S`:
+
+1. **Freeze Ring Buffer (`T = 0 ms`, EDT → `clientThread.invokeLater`):** Copies all `RecordedEvent` entries within `[now - windowSeconds, now]` into an immutable `List<RecordedEvent>` immediately, before the user spends 15 seconds typing their note.
+2. **Collect Target Probes (`clientThread`):** Posts `PluginMessage("plugin-dev-kit", "probe-request", ...)` so a cooperating target plugin synchronously returns its current overlay/model readout (`probe-response`).
+3. **Capture Canvas Screenshot (`DrawManager.requestNextFrameListener`):** Registers a one-shot listener on `@Inject DrawManager` (`hub-rules.md` R13, PR `#16665`—never `java.awt.Robot`). On the rendered `Image` callback:
+   * Copies onto a `BufferedImage` and paints a solid dark mask rectangle over the bottom-left chatbox input line where RuneLite renders `<LocalRSN>: *` (`LESSONS.md` #7 privacy protection), then hands the image to `@Inject ScheduledExecutorService`.
+4. **Attach Tester Note & Write Bundle Off-Thread (`ScheduledExecutorService`):**
+   * Opens an inline `Note` text field right inside step `S`'s card (non-modal, so the game client never freezes).
+   * Writes `<step-id>-fail.png` (`ImageIO.write(img, "png", filepath.openOutputStream())`), `<step-id>-fail.json`, and refreshes `results.json` + `results.md` atomically (`createTempFile` + `moveTo`) inside `.runelite/plugin-data/plugin-dev-kit/results/<checklist-id>/`.
+
+### 4.4 Privacy & Zero-Exfiltration Invariants
+
+1. **Local Player Only:** `Actor` events (`AnimationChanged`, `HitsplatApplied`) drop every non-local actor at line 1 of the `@Subscribe` handler.
+2. **Name Scrubbing (`RsnScrubber`):**
+   * Replaces `client.getLocalPlayer().getName()` (both space and `\u00A0` non-breaking space variants, case-insensitively) in every recorded string with `"GIM1"` (`<local-player>`) (`LESSONS.md` #7).
+   * Replaces any player target in `MenuOptionClicked` and any RSN prefix in system broadcast messages with `"<other-player>"`.
+   * Drops all human chat channels (`PUBLICCHAT`, `PRIVATECHAT`, `CLAN_CHAT`, etc.) completely.
+3. **Zero Network Surface:** `PluginDevKitPlugin` declares **zero** `OkHttpClient`, `WSClient`, or `PartyService` fields. Nothing is ever transmitted anywhere.
+
+---
+
+## 5. Plugin Hub Compliance (`runelite-compliance` Phase 0 Verdict)
+
+> *Using `runelite-compliance` to check Plugin Dev Kit against Jagex's Third-Party Client Guidelines, RuneLite's Rejected-or-Rolled-Back-Features wiki, and `docs/runelite/hub-rules.md` (`R01`–`R26`).*
+
+### 5.1 Feature-by-Feature Verdicts (Information Given to the Player)
+
+| Feature (Stated as Information Given to the Player) | Nearest Rule | Base-Client / Hub Precedent & Closed-PR Evidence | Verdict |
+| --- | --- | --- | --- |
+| **1. Interactive QA checklist:** Shows the player a user-supplied list of test steps and records Pass/Fail/Skip + notes locally. | Content Restrictions ("No plugins that use player-provided IDs for their entire functionality") | **Base client:** `NotesPlugin` (free-form local text). **Accepted Hub:** *Tasks Tracker*, *Inventory Setups* (clipboard/file JSON import & export). Checklist steps are human prose, not raw NPC/Object IDs unlocking banned combat indicators. | **Allowed, with precedent** |
+| **2. Post-hoc 10 s local-player event dump on step failure:** Writes the local player's own recent stats, container diffs, widget group opens, own animations/hitsplats, own menu clicks, and varbits to a local JSON/Markdown file when the player clicks *Fail*. | Boss & Combat (`R22`: no attack counters, no NPC focus, no live sound/mechanic feeds — PR `#18141`); PvP (`R23`: no target scouting) | **Base client:** `DevToolsPlugin` (developer mode), `LootTrackerPlugin`, `XpTrackerPlugin`. **Accepted Hub:** *Supplies Tracker*. **Closed PR boundary (`#18141`):** Maintainers rejected a *live real-time combat sound-ID feed* during fights. By recording **only local-player actors** (`actor == getLocalPlayer()`), dropping NPC animations/targets, and dumping raw varbits **post-hoc on manual `Fail` click** (live sidebar preview shows only high-level local actions unless `developerMode == true`), the player gains zero real-time boss or PvP information. | **Restricted → Allowed in this narrower form** |
+| **3. Failure screenshot saved to plugin data folder:** Captures the game canvas frame when *Fail* is clicked and writes a PNG with chatbox RSN masked. | Input/Robot (`R13`: no `java.awt.Robot` — PR `#16665`); File I/O (`R02`: cannot create `.runelite/screenshots` manually — PR `#16779`) | **Base client:** `ScreenshotPlugin` / `DrawManager.requestNextFrameListener`. **Maintainer guidance (`#16665`, `#16779`, `#20537`):** Use `DrawManager.requestNextFrameListener` and write via `Plugin.getPluginDirectory()` (`Filepath`) or `ImageCapture.saveScreenshot`. Writing `<step>-fail.png` inside `getPluginDirectory()` keeps the bundle self-contained and 100% `Filepath`-sandboxed. | **Allowed, with precedent** |
+| **4. Scenarios synthetic event driver (`PrivateBus` + `PluginMessage`):** Posts synthetic `ChatMessage` / `StatChanged` / `ItemContainerChanged` / `PluginMessage` events to exercise a plugin under test. | Reflection (`R06`); Input automation (`R13`/`R24`); Data integrity with 3rd-party Hub trackers | **Base client:** `EventBus.register` / `PluginMessage` (`runelite-client`). **Accepted Hub:** *Shortest Path* (`PluginMessage` receiver). **Hub safeguard:** Gated on `@Inject @Named("developerMode") boolean developerMode` so synthetic `ChatMessage`/`StatChanged` events can **never** fire in a normal client and spoof fake drops/levels into *Dink*, *Loot Tracker*, or *Wise Old Man*; sends zero game input to Jagex servers. | **Restricted → Allowed gated on `developerMode`** |
+| **5. Multi-chunk JSON clipboard paste & file import/export:** Reads checklists/scenarios from system clipboard or `Filepath.Chooser` and exports Markdown/JSON reports. | Autotyping (`R24`: never insert into game chatbox); File I/O (`R02`: `Filepath.Chooser`, no `Desktop.open` — PR `#18722`) | **Accepted Hub:** *Inventory Setups*, *Bank Tag Layouts* (clipboard JSON import/export); `example-plugin/AGENTS.md:42` (`Filepath.Chooser`). Never opens OS Explorer (`Desktop.open` / `LinkBrowser.open` banned per `R07`). | **Allowed, with precedent** |
+
+### 5.2 Deliberately Not Built (Recorded Cuts)
+
+| Cut Idea | Rule Violated | Why It Stays Out |
+| --- | --- | --- |
+| Recording NPC/boss animations, projectiles, sound IDs, or which player an NPC is targeting | `R22` (`AGENTS.md` Boss & Combat; PR `#18141`) | Turns a QA logger into a boss-mechanic / prayer-switch helper. |
+| Recording other players' names, gear, animations, hitsplats, or public/clan chat | `R23` (`AGENTS.md` PvP & Data Privacy) | Local fight/player logs still count as PvP target scouting (`forbidden-features.md:117-119`). |
+| Replaying recorded `MenuOptionClicked` or keyboard/mouse inputs to "auto-run" a checklist | `R13`, `R24` (Jagex Macro Guidelines) | Input automation is an instant Hub rejection and account ban risk. |
+| Synthetic `EventBus` posting when `developerMode == false` | Integrity / Hub review policy | Prevents spoofing fake drops/levels into live tracking plugins in non-developer clients. |
+| "Open results folder" button calling `Desktop.open` or `LinkBrowser.open` | `R07` (`hub-rules.md:108`, PR `#18722`) | Bot-blocking process execution rule; print the relative `plugin-data/plugin-dev-kit/...` path + offer *Copy Markdown/JSON* instead. |
+| Auto-uploading failed bundles to GitHub Issues or Discord webhooks | `R09`, `R15` | Zero network calls means zero IP-warning friction and zero accidental secret/RSN leaks. |
+
+### 5.3 Mechanical `src/test` → `src/main` Port Hazards (Must Fix in Build Task T1)
+
+The existing `scenarios/` package passed Hub checks only because `HubRulesTest` and `preflight.sh` scan `src/main/java` while `scenarios/` lived in `src/test/java`. Moving `scenarios/` into `plugin-dev-kit-plugin/src/main/java` **will fail 4 bot-blocking rules unless refactored as follows**:
+
+| File Today (`src/test`) | Current Code (Fails in `src/main`) | Required `src/main` Fix in `plugin-dev-kit-plugin` | Rule |
+| --- | --- | --- | --- |
+| `ScenarioParser.java:39`, `ScenarioStore.java:18` | `new Gson()`, `new GsonBuilder()` | `@Inject Gson gson` in `PluginDevKitPlugin`; pass `gson` and `gson.newBuilder().setPrettyPrinting().create()` into parsers/stores. | **R10** (`bot-blocking`) |
+| `ScenarioParser.java:13-24, 253-311` | `java.nio.file.Files`, `Paths`, `loader.getResource(dir)`, `JarURLConnection.openConnection()` | Ship a static `src/main/resources/scenarios/index.txt` listing built-in filenames and load each via `PluginDevKitPlugin.class.getResourceAsStream("/scenarios/" + name)`. | **R02, R04, R09** (`bot-blocking`) |
+| `ScenarioFiles.java:6`, `ScenarioParser.java:13` | `import java.nio.charset.StandardCharsets;` | Encode/decode UTF-8 via `String.getBytes("UTF-8")` and `ByteArrayOutputStream.toString("UTF-8")`—zero `java.nio.*` imports anywhere in `src/main`. | **R02** (`bot-blocking`) |
+| `ScenarioStore.java`, `DevKitStorage.java` | Direct overwrite or `StandardCopyOption` | Use `Filepath` API (`getPluginDirectory().joinSegment(...)`, `createDirectories()`, `openOutputStream()`, `openInputStream()`, `deleteIfExists()`), never `Filepath.Unchecked`. | **R02, R03** (`bot-blocking`) |
+
+### 5.4 Token Budget Estimate (`R05`: `< 200,000` Calibrated Tokens)
+
+| Package / Subsystem in `src/main/java` | Est. Java LOC | Est. Calibrated Tokens (`chars/4 * 1.145`) |
+| --- | --- | --- |
+| Core plugin, `@ConfigGroup("plugin-dev-kit")`, Target discovery, `PluginMessage` router | ~350 | ~3,200 |
+| Scenarios engine (migrated & Hub-cleaned `CoreKinds`, `EventKinds`, `Fields`, `ScenarioParser`, `ScenarioRun`, `ScenarioStore`, `PrivateBus`, `DryRun`) | ~1,150 | ~10,500 |
+| Checklists model, `ChecklistChunkParser` (multi-chunk + Markdown fences), persistence, JSON + Markdown exporter | ~650 | ~5,800 |
+| Recorder (`EventRingBuffer`, `LoginBaselineGate`, 8 event subscribers, `RsnScrubber`, `DrawManager` screenshot + chatbox mask) | ~550 | ~4,900 |
+| Swing UI (`PluginDevKitPanel`, `ChecklistsTab`, `ScenariosTab` — 225 px safe) | ~550 | ~4,800 |
+| **Total `plugin-dev-kit-plugin` (`src/main/java`)** | **~3,250 LOC** | **~29,200 tokens (~14.6% of 200k limit)** |
+
+*(Bundled scenario/checklist `.json` files in `src/main/resources/`, unit tests in `src/test/`, and `README.md` count as **0 tokens** toward the Hub bot's 200k limit.)*
+
+---
+
+## 6. Migration Plan for Our 7 Owned Plugins, Effort & Build Tasks
+
+### 6.1 Action Plan Across All 7 Owned Plugins + Toolchain
+
+Once `plugin-dev-kit-plugin` is in `~/Documents/dev/runelite_plugins/10-plugins-owned/` and built once via `scripts/dev-loader.sh --install-only --plugins plugin-dev-kit`, `~/.runelite/sideloaded-plugins/plugin-dev-kit.jar` is automatically loaded by **every** `./gradlew run` and `scripts/dev-loader.sh` session.
+
+| # | Repo (`10-plugins-owned/`) | Current Scenarios State (Verified 2026-11-19) | Migration Action | Pending Rollout Task Action |
+| --- | --- | --- | --- | --- |
+| 1 | **`group-ironman-plugin`** (`GIM Utilities`) | Has older PR #3 `src/test/.../scenarios/` + `GimEventKinds.java` (3 custom kinds) + `GroupService` sub-subscriber + `DiscordSender` webhooks | Remove `ScenariosPlugin`/`ScenarioPanel` UI from `src/test`; add `GimDevKitBridge` (`developerMode`-gated `PluginMessage` forwarding to `GroupService`, 3 custom kinds, `DiscordSender` `DryRun` hook, panel probes) + starter `docs/checklists/gim-smoke.json`. *(Note: GIM is near 200k tokens—keep bridge in `src/test` until `RUNELITE-?` `task-05f5b876` / `task-1cab111b` frees token headroom, or keep `<600` tokens).* | **Cancel / supersede `RUNELITE-435` (`task-6c757d18`)** |
+| 2 | **`combat-vitals-plugin`** (`Combat & Skilling Vitals`) | None on `main` (`CombatVitalsPluginTest` loads plugin only) | Zero `src/test` cleanup needed! Add lightweight `VitalsDevKitBridge` (overlay readout probe + voice/alert `DryRun` log) + checklists for Combat card, Gemstone Crab, Pillars, Goals, and Forestry. | **Cancel / supersede `RUNELITE-433` (`task-c6d38143`)** |
+| 3 | **`questpath-plugin`** (`Quest Route`) | Merged PR #36 (`58f50664`, `RUNELITE-441`) — 17 `scenarios/*.java` + 3 JSONs in `src/test`; `src/main` is at **~195.8k / 200k tokens** | Delete duplicated `src/test/.../scenarios/` UI classes (~2,100 lines); move 3 Quest Route scenario JSONs + starter checklist JSON to `docs/checklists/`. **Do NOT add any `src/main` bridge** while near 195.8k tokens—Tier 1 `PrivateBus` already handles `StatChanged`, `ItemContainerChanged`, and `VarbitChanged` with 0 `src/main` tokens! | `RUNELITE-441` already merged; replaced by cleanup PR |
+| 4 | **`bank-views-plugin`** (`Bank Views`) | Merged PR #12 (`bbab2d7`, `RUNELITE-438`) — 17 `scenarios/*.java` + 11 generic JSONs in `src/test` | Delete `src/test/.../scenarios/` (~2,400 lines) and revert `BankViewsPluginTest` to load `BankViewsPlugin` only; add `docs/checklists/bank-views-smoke.json` (Tier 1 `PrivateBus` covers `BANK` container + `BANKMAIN` widget). | `RUNELITE-438` already merged; replaced by cleanup PR |
+| 5 | **`build-guard-plugin`** (`Build Guard`) | Merged PR #10 (`064084a`, `RUNELITE-437`) — 17 `scenarios/*.java` + 11 generic JSONs in `src/test` | Delete `src/test/.../scenarios/` (~2,400 lines) and revert `BuildGuardPluginTest`; add `docs/checklists/build-guard-smoke.json` (Tier 1 `PrivateBus` covers quest/varbit/stat/lamp checks). | `RUNELITE-437` already merged; replaced by cleanup PR |
+| 6 | **`return-sets-plugin`** (`Return Sets`) | `main` (`55a0e14d`) is clean; unpushed branch `staypoint/task-7147fca5` has 2,323-line copy | **Do not push/merge `staypoint/task-7147fca5`!** Keep `main` clean; commit the 4 Return Sets scenario JSONs + `docs/checklists/return-sets-smoke.json` instead. | **Cancel / supersede `RUNELITE-439` (`task-7147fca5`)** |
+| 7 | **`player-compare-plugin`** (`Player Compare`) | `main` (`c99b399`) is clean (`RUNELITE-440` has 0 commits) | Zero cleanup needed! Add `docs/checklists/player-compare-smoke.json` (1v1 lookup, +3rd player, clan/friends leaderboards). | **Cancel / supersede `RUNELITE-440` (`task-d913ca52`)** |
+| — | **`runelite-plugin-dev`** (`template/core` + `scripts/`) | Carries 17 `scenarios/*.java` + 11 JSONs in `template/core/src/test/` | Remove `ScenariosPlugin`/`ScenarioPanel` from `template/core` so newly scaffolded plugins stay lean; add optional `dev-kit-bridge` module to `template/modules/`; update `HubRulesTest` to also catch `java.nio.*` (`StandardCharsets`) and `new Gson` (`R02`/`R10`); ensure `dev-loader.sh` includes `plugin-dev-kit` by default. | Tracked as Build Task **T4** below |
+
+### 6.2 Build Task Split & Effort Estimates
+
+Total estimated engineering effort: **~10–14 agent turns across 6 focused PRs** (~1 day wall-clock with parallel execution after **T1–T3** merge), eliminating ~9,500 lines of pending duplication and removing ~7,000 lines of existing duplication.
+
+| Task | Repo | Depends On | Scope | Effort |
+| --- | --- | --- | --- | --- |
+| **T1 — Scaffold `plugin-dev-kit-plugin` + Port Hub-Clean Scenarios Mode + `PluginMessage` Router** | `~/Documents/dev/runelite_plugins/10-plugins-owned/plugin-dev-kit-plugin` *(new repo via `scripts/new-plugin.sh "Plugin Dev Kit"`)* | None | Scaffold repo; fill `BRIEF.md` Phase 0 from §5; verify `Filepath.Chooser` via `javap`; port `scenarios/` to `src/main` fixing `R02`/`R04`/`R09`/`R10` (§5.3); implement dynamic Target picker (`PluginManager`), Tier 1 `PrivateBus`, Tier 2 `PluginMessage` router (`discover`, `register`, `fire-step`, `dry-run`), and `developerMode` gate. | Medium (3–4 turns) |
+| **T2 — Checklists Mode: Multi-Chunk JSON/Markdown Parser, 225 px UI, File Import & JSON/MD Export** | `plugin-dev-kit-plugin` | T1 | Implement `plugin-dev-kit.checklist/v1` model, `ChecklistChunkParser` (concatenated JSON, JSON arrays, Markdown ```` ```json ```` fences), `Filepath.Chooser` file loader, step cards (`Pass` / `Fail` / `Skip` / `Note` / `Seed`), tag filter, auto-saved progress, and clipboard + `Filepath` exporters (`results.json` + `results.md`). | Medium (2–3 turns) |
+| **T3 — 10 s Local-Player Failure Recorder, `RsnScrubber` & Masked Screenshot Capture** | `plugin-dev-kit-plugin` | T2 | Implement `EventRingBuffer` (`2048` cap, configurable `3..30s` default `10s`), `LoginBaselineGate`, the 8 local-player event subscribers + `ConfigChanged` secret redactor + `PluginMessage` log/probe capture, `RsnScrubber`, and `DrawManager.requestNextFrameListener` PNG capture with chatbox RSN mask; wire to step `Fail` click; run `scripts/preflight.sh --build` + `SwingDriver` headless UI tests + README screenshots. | Medium (2–3 turns) |
+| **T4 — Toolchain & Template Update (`runelite-plugin-dev`)** | `~/Documents/dev/runelite-plugin-dev` | T3 | Remove duplicated `ScenariosPlugin` / `ScenarioPanel` UI from `template/core/src/test`; add optional `template/modules/dev-kit-bridge/` (~60 lines, `developerMode`-gated); tighten `HubRulesTest` for `java.nio.*` (`R02`) and `new Gson` (`R10`); add `dev-loader.sh` default inclusion of `plugin-dev-kit`; update `SCENARIOS.md` and `LESSONS.md`. | Small (2 turns) |
+| **T5 — Migrate `Bank Views`, `Build Guard`, `Quest Route`, `Return Sets` & `Player Compare` (Tier 1 + Starter Checklists)** | 5 plugin repos (1 small PR per repo; parallelizable) | T3 | Delete `src/test/.../scenarios/` from `Bank Views`, `Build Guard`, and `Quest Route` (keeping `Quest Route` `src/main` untouched at ~195.8k tokens); supersede `RUNELITE-439` (`Return Sets`) and `RUNELITE-440` (`Player Compare`); add starter `docs/checklists/<slug>-smoke.json` in each repo. | Small (1 turn × 5 repos in parallel) |
+| **T6 — Add `DevKitBridge` + Starter Checklists to `GIM Utilities` & `Combat & Skilling Vitals`** | `group-ironman-plugin`, `combat-vitals-plugin` (1 PR each; parallelizable) | T3 | Supersede `RUNELITE-435` & `RUNELITE-433`; remove GIM's old `src/test/.../scenarios/` UI; wire `DevKitBridge` (`GimEventKinds`, `GroupService` forwarding, `DiscordSender` `DryRun`, Vitals overlay probes) + starter checklists. | Small–Medium (2 turns × 2 repos) |
+
+---
+
+## 7. Test Plan (Adversarial & Failure Cases First)
+
+Every test below runs headless (`-Djava.awt.headless=true`, zero `Robot`, zero live client required) in `./gradlew test`:
+
+### 7.1 Adversarial & Privacy Tests (Must Pass Before Happy Path)
+1. **T-ADV-1 (Non-local actor leak):** Fire `AnimationChanged` and `HitsplatApplied` for an NPC and for a second `Player` mock (`actor != client.getLocalPlayer()`). Assert **zero** entries are added to `EventRingBuffer`.
+2. **T-ADV-2 (Human chat & RSN leak):** Fire `ChatMessage` across `PUBLICCHAT`, `PRIVATECHAT`, `CLAN_CHAT`, `CLAN_GIM_CHAT`, and `TRADE` containing player names, plus a `GAMEMESSAGE` and `MenuOptionClicked` (`PLAYER_SECOND_OPTION` on `"<col=ffffff>EnemyPKer (level-126)"` and local RSN `"Iron\u00A0Vince"`). Assert all human chat channels are dropped, `"EnemyPKer"` never appears anywhere in `results.json` or `results.md` (replaced by `"<other-player>"`), and `"Iron Vince"` / `"Iron\u00A0Vince"` is replaced by `"GIM1"`.
+3. **T-ADV-3 (Webhook / secret config leak):** Fire `ConfigChanged(group = "gimutilities", key = "discordWebhookUrl", value = "https://discord.com/api/webhooks/123/secret-token")`. Assert recorded value is `"<redacted>"` and `"secret-token"` appears nowhere in memory or exported files.
+4. **T-ADV-4 (`developerMode == false` spoofing guard):** Instantiate `PluginDevKitPlugin` / `ScenariosTab` with `developerMode = false`. Attempt to fire a `Twisted bow` `ChatMessage` scenario to `"All plugins"` and to `"PrivateBus"`. Assert **zero** events are posted to either bus and a clear refusal message is logged.
+5. **T-ADV-5 (`DevKitBridge` rogue-plugin guard):** Post `PluginMessage("plugin-dev-kit", "fire-step", ...)` to `DevKitBridge` while `developerMode = false`. Assert the bridge ignores it completely (`0` events dispatched, `DryRun` unchanged).
+6. **T-ADV-6 (Path traversal in checklist `id` / step `id`):** Paste a checklist with `"id": "../../etc/evil"` or step `"id": "../escape"`. Assert parser refuses invalid slug characters or sanitizes to `[a-z0-9-_]` and writes nothing outside `plugin-data/plugin-dev-kit/`.
+7. **T-ADV-7 (Ring buffer flood / login burst):** Fire `5,000` `VarbitChanged` events in a single tick (and during `GameState.LOGGING_IN`). Assert buffer size never exceeds `2,048`, older gameplay events are not wiped by a login sync burst, and expired events (`> windowSeconds` old) are excluded when `Fail` freezes the snapshot.
+8. **T-ADV-8 (Malformed multi-chunk paste atomicity):** Paste 3 JSON chunks where chunk 1 and chunk 3 are valid checklists and chunk 2 is missing `steps[1].expect`. Assert **zero** checklists are imported and the error message names `chunk 2` and `step 2`.
+9. **T-ADV-9 (Hub mechanical compliance):** Run `HubRulesTest` (extended with `java.nio.*`, `new Gson`, `javax.sound`, `System.out`, `Filepath.Unchecked`, `Desktop`, `Robot`) + `scripts/preflight.sh --build` + `python3 tools/tokens.py --check`. Assert `0` violations and `< 50,000` calibrated tokens.
+
+### 7.2 Happy-Path Functional & Headless UI Tests
+10. **T-HP-1 (Multi-chunk paste formats):** Verify `ChecklistChunkParser` imports 3 checklists from (a) concatenated `{...}\n\n{...}`, (b) `[{...}, {...}]`, (c) `{"checklists": [...]}`, and (d) a Markdown document containing prose + three ```` ```json ```` blocks.
+11. **T-HP-2 (`Fail` freezes at click time, not note-submit time):** Record events at `T = -8s` and `T = -1s`, click `Fail` at `T = 0s`, advance fake clock by `+25s` before typing note `"Button clipped"`, and assert the exported bundle still contains the `T = -8s` and `T = -1s` events.
+12. **T-HP-3 (Screenshot chatbox mask):** Pass a synthetic `765×503` `BufferedImage` with bright marker pixels in the chatbox RSN prompt region to the screenshot masker; assert the saved PNG masks the prompt region while preserving game canvas and sidebar pixels.
+13. **T-HP-4 (225 px Swing layout fit):** Render `PluginDevKitPanel` headless via `SwingDriver` at width `225 px` in both `Checklists` and `Scenarios` tabs; assert no `JButton` text elides (`...`) and all controls remain reachable.
+14. **T-HP-5 (`PluginMessage` round-trip):** Register a fake target plugin bridge on a shared `EventBus`; verify `discover` → `register` populates custom kinds in the Target's kind list, `fire-step` delivers custom fields, `dry-run` suppresses a simulated webhook and logs `dry-run-skipped`, and `probe-request` attaches `probe-response` lines to a failed checklist step.
+
+---
+
+## 8. Recommended Defaults & Pre-Submission Checkpoints for the Board
+
+To keep build tasks unblocked, this design adopts the following defaults (changeable in **T1** before first Hub publish, when `@ConfigGroup` freezes):
+
+1. **Plugin Display Name & Slug:** `Plugin Dev Kit` (`plugin-dev-kit`). Checked clean against Hub naming conventions and specific enough to satisfy `R20`.
+2. **Rollout Sequence:** Ship **T1–T3** locally first (`scripts/dev-loader.sh` + Windows share) and dogfood across our 7 owned plugins (**T4–T6**) for one test cycle before opening the `runelite/plugin-hub` PR, ensuring the frozen config keys and `PluginMessage` schema are battle-tested in real QA sessions first.
