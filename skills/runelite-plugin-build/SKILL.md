@@ -112,6 +112,16 @@ table, `FontManager` for fonts, `LinkBrowser` for urls, `Notifier` for
 notifications. A second copy of the xp table in your repo is a second copy to
 get wrong.
 
+### Menu entries get a `MenuVisibility` setting
+
+Any right-click entry a plugin adds gets a three-value enum config, not a
+boolean: `ALWAYS`, `SHIFT_ONLY` (entry only while shift is held) and `OFF`.
+Menus are shared space and users disagree on how much of it a plugin may take.
+Default to `SHIFT_ONLY` or `OFF`, never `ALWAYS`, and add the entry only after
+checking the setting. Precedent: `donth77/loot-lookup-plugin` @ `58812e18`,
+co-authored by reviewer `riktenx`. The enum constant names are persisted, so
+they freeze with the config group.
+
 ## Verifying
 
 `./gradlew build` compiles and runs the tests. That is the only gate that can
