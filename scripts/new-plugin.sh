@@ -293,6 +293,14 @@ for path in sys.argv[1:]:
     open(path, "w").write(re.sub(r"\n{3,}", "\n\n", src))
 ' "$PLUGIN_FILE" "$CONFIG_FILE"
 
+# ---------------------------------------------------------------------- kit
+
+# Every plugin carries the shared overlay/panel kit (docs/overlay-standard.md),
+# whether or not it has an overlay yet: the standard has no exceptions, and the
+# kit is the cheapest way to meet it. Re-sync later with scripts/kit-sync.sh.
+say "vendoring the overlay/panel kit..."
+"$HERE/kit-sync.sh" "$TARGET_DIR" >/dev/null
+
 # ------------------------------------------------------------------ scripts
 
 say "vendoring the hub scripts..."

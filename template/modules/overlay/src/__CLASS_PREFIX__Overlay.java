@@ -1,91 +1,48 @@
 package __PACKAGE__;
 
-import java.awt.Dimension;
-import java.awt.Graphics2D;
-import java.util.ArrayList;
-import java.util.List;
 import javax.inject.Inject;
-import net.runelite.client.ui.overlay.Overlay;
-import net.runelite.client.ui.overlay.OverlayLayer;
-import net.runelite.client.ui.overlay.OverlayPosition;
-import net.runelite.client.ui.overlay.components.ComponentConstants;
+import __PACKAGE__.kit.Card;
+import __PACKAGE__.kit.CardOverlay;
+import __PACKAGE__.kit.CardRows;
+import __PACKAGE__.kit.KitStyle;
 
 /**
- * The panel overlay for __DISPLAY_NAME__.
+ * The overlay for __DISPLAY_NAME__, drawn with the shared overlay kit
+ * (docs/overlay-standard.md in runelite-plugin-dev): a dark slate card, a 3px
+ * accent stripe, an uppercase title, aligned rows.
  *
  * <p>This runs <b>every frame</b>. It reads the snapshot the plugin published
- * on the last game tick and renders it. It computes nothing: no scene scans,
- * no lookups, no allocation beyond the row list. Anything expensive belongs in
- * the plugin's tick handler, where it happens 50 times a second less often.
+ * on the last game tick and describes it as rows. It computes nothing: no scene
+ * scans, no lookups, no image loading. Anything expensive belongs in the
+ * plugin's tick handler.
+ *
+ * <p>The classes under {@code kit/} are vendored. Do not edit them here; change
+ * them in runelite-plugin-dev {@code template/kit/} and re-sync with
+ * {@code scripts/kit-sync.sh}.
  */
-class __CLASS_PREFIX__Overlay extends Overlay
+class __CLASS_PREFIX__Overlay extends CardOverlay
 {
-	private static final int DEFAULT_WIDTH = 140;
-
-	private final __CLASS_PREFIX__Plugin plugin;
 	private final __CLASS_PREFIX__Config config;
 
 	@Inject
-	__CLASS_PREFIX__Overlay(__CLASS_PREFIX__Plugin plugin, __CLASS_PREFIX__Config config)
+	__CLASS_PREFIX__Overlay(__CLASS_PREFIX__Config config)
 	{
-		this.plugin = plugin;
 		this.config = config;
-		setPosition(OverlayPosition.TOP_LEFT);
-		setLayer(OverlayLayer.ABOVE_WIDGETS);
-		// Makes the panel draggable and its position remembered between
-		// sessions, which users expect of every RuneLite panel.
-		setResizable(true);
-		setPreferredSize(new Dimension(DEFAULT_WIDTH, 0));
 	}
 
 	@Override
-	public Dimension render(Graphics2D g)
+	protected Card card()
 	{
 		if (!config.enabled())
 		{
+			// Returning null draws nothing at all, rather than an empty box.
 			return null;
 		}
 
-		final List<OverlayRow> rows = rows();
-		if (rows.isEmpty())
-		{
-			// Returning null draws nothing at all, rather than an empty
-			// bordered box hanging on screen with nothing in it.
-			return null;
-		}
-
-		OverlayTheme.prepare(g);
-
-		final int width = getPreferredSize() != null
-			? Math.max(getPreferredSize().width, ComponentConstants.STANDARD_WIDTH)
-			: DEFAULT_WIDTH;
-		final int inner = width - OverlayTheme.PAD * 2;
-		final int height = OverlayRow.stackHeight(g, rows, inner) + OverlayTheme.PAD * 2;
-
-		OverlayTheme.panel(g, width, height);
-
-		int y = OverlayTheme.PAD;
-		for (OverlayRow row : rows)
-		{
-			row.draw(g, OverlayTheme.PAD, y, inner);
-			y += row.height(g, inner) + OverlayTheme.ROW_GAP;
-		}
-
-		return new Dimension(width, height);
-	}
-
-	/**
-	 * What this overlay is saying, as rows.
-	 *
-	 * <p>Everything this reads should already be decided — a field the plugin
-	 * replaced on the last tick. If this method has to work anything out, the
-	 * work is in the wrong place.
-	 */
-	private List<OverlayRow> rows()
-	{
-		final List<OverlayRow> rows = new ArrayList<>();
-		// rows.add(OverlayRow.header("__DISPLAY_NAME__"));
-		// rows.add(OverlayRow.line("Label", "value", OverlayTheme.TEXT, OverlayTheme.ACCENT));
-		return rows;
+		// One frame, one header, aligned rows. Never a wrapped sentence: a
+		// number is a row, progress is a bar. Replace this placeholder with the
+		// plugin's snapshot (see the kit's CardRows for the vocabulary).
+		return new Card("__DISPLAY_NAME__", "Ready", KitStyle.ACCENT)
+			.add(CardRows.line("Status", "Waiting"));
 	}
 }

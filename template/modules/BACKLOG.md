@@ -13,7 +13,8 @@ the module is *for* and what was deliberately left out.
 
 | Module | Source |
 | --- | --- |
-| `overlay` | questpath `OverlayRow` / `OverlayTheme`, trimmed |
+| `overlay` | plugin-side `CardOverlay` subclass; the look is the vendored kit (`template/kit/`, see `docs/kit.md`) |
+| **kit** (every plugin) | overlay standard `docs/overlay-standard.md`: `Card`, `CardRows`, `Slot`, `KitIcons`, sidebar `PanelCard` / `PanelRow` / `MeterBar` / `SegmentedTabs` / `Column` / `PanelIconCell`; `scripts/kit-sync.sh` |
 | `http` | Combat Vitals' hiscores gate, generalised |
 | `pure-logic` | Combat Vitals `HealthRecovery` + its test, verbatim |
 | `inventory` | questpath `OwnedItems`, trimmed |
