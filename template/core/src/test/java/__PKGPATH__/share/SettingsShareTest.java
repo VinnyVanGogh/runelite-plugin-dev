@@ -186,21 +186,7 @@ public class SettingsShareTest
 	@Test
 	public void panelWritesNothingUntilConfirmed()
 	{
-		String[] clip = {doc(GROUP, "{\"count\":9}")};
-		SharePanel panel = new SharePanel(share, new ShareClipboard()
-		{
-			@Override
-			public void write(String text)
-			{
-				clip[0] = text;
-			}
-
-			@Override
-			public String read()
-			{
-				return clip[0];
-			}
-		});
+		SharePanel panel = new SharePanel(share, new FakeClipboard(doc(GROUP, "{\"count\":9}")));
 		panel.paste();
 		assertTrue(panel.previewArea().getText().contains("count: 5 -> 9"));
 		assertTrue(written.isEmpty());
@@ -220,25 +206,34 @@ public class SettingsShareTest
 	@Test
 	public void panelCopyHonoursTheSecretsTick()
 	{
-		String[] clip = {null};
-		SharePanel panel = new SharePanel(share, new ShareClipboard()
-		{
-			@Override
-			public void write(String text)
-			{
-				clip[0] = text;
-			}
-
-			@Override
-			public String read()
-			{
-				return clip[0];
-			}
-		});
+		FakeClipboard clip = new FakeClipboard(null);
+		SharePanel panel = new SharePanel(share, clip);
 		panel.copy();
-		assertFalse(clip[0].contains("example.invalid"));
+		assertFalse(clip.text.contains("example.invalid"));
 		panel.includeSecretsBox().setSelected(true);
 		panel.copy();
-		assertTrue(clip[0].contains("example.invalid"));
+		assertTrue(clip.text.contains("example.invalid"));
+	}
+
+	private static final class FakeClipboard implements ShareClipboard
+	{
+		String text;
+
+		FakeClipboard(String text)
+		{
+			this.text = text;
+		}
+
+		@Override
+		public void write(String text)
+		{
+			this.text = text;
+		}
+
+		@Override
+		public String read()
+		{
+			return text;
+		}
 	}
 }

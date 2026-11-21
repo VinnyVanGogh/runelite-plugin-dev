@@ -145,8 +145,7 @@ public final class SettingsShare
 	private JsonObject checkHeader(JsonElement root, Preview p)
 	{
 		JsonObject obj = root.isJsonObject() ? root.getAsJsonObject() : null;
-		JsonElement plugin = obj == null ? null : obj.get("plugin");
-		if (plugin == null || !plugin.isJsonPrimitive() || !plugin.getAsString().equals(group))
+		if (obj == null || !isText(obj.get("plugin"), group))
 		{
 			p.error = "These settings are for a different plugin. Expected \"" + group + "\".";
 		}
@@ -154,11 +153,16 @@ public final class SettingsShare
 		{
 			p.error = "Unsupported settings version. This plugin reads version " + VERSION + ".";
 		}
-		else if (obj.get("settings") == null || !obj.get("settings").isJsonObject())
+		else if (!(obj.get("settings") instanceof JsonObject))
 		{
 			p.error = "No \"settings\" object found.";
 		}
 		return p.error == null ? obj.getAsJsonObject("settings") : null;
+	}
+
+	private static boolean isText(JsonElement e, String expected)
+	{
+		return e != null && e.isJsonPrimitive() && e.getAsString().equals(expected);
 	}
 
 	private static boolean isVersion(JsonElement v)
