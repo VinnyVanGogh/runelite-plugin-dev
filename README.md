@@ -59,6 +59,43 @@ Every scaffold also gets `HubRulesTest` (fails the build on `java.io.File`,
 (the Hub's 200k-token automatic-review limit), `SETUP.md`, and a `.gitignore`
 that keeps agent files out. Why each exists, with citations: `LESSONS.md`.
 
+### Share settings (in every scaffold)
+
+`src/main/java/.../share/` lets a player send their settings to someone else:
+**Copy settings** puts `{"plugin":"<config group>","version":1,"settings":{...}}`
+on the clipboard; **Paste settings** (or the JSON box, for typing by hand)
+shows a preview, `key: old -> new`, with unknown keys listed and ignored and bad
+values reported, and writes nothing until **Confirm**. Only the plugin's own
+config group is accepted, and every value is checked against its type.
+
+Nothing is discovered by reflection. List the settings once, with the typed
+config method as the current-value supplier (so defaults come for free):
+
+```java
+SettingsShare share = new SettingsShare(MyConfig.GROUP, List.of(
+	SettingSpec.bool("enabled", config::enabled),
+	SettingSpec.integer("size", config::size).range(1, 10),
+	SettingSpec.enumOf("mode", Mode.class, config::mode),
+	SettingSpec.color("tint", config::tint),
+	SettingSpec.keybind("hotkey", config::hotkey),
+	SettingSpec.string("webhookUrl", config::webhookUrl).label("Discord webhook").secret()),
+	SettingsShare.sink(configManager));
+```
+
+- Mark every webhook URL, group key and token `.secret()`. Secrets are left out
+  of Copy unless the user ticks **Include webhooks/keys** (which warns "only
+  send this to people you trust"); an import that carries them says so in the
+  preview and never prints the values.
+- Add `new SharePanel(share)` to a sidebar `PluginPanel`, or call
+  `ShareDialog.open(parent, share)` from anywhere (a config button, a menu).
+- List every `@ConfigItem` you want shareable; an unlisted key is neither
+  exported nor importable. JSON forms: bool and whole number as JSON, enum as
+  its name, colour as `"#AARRGGBB"`, keybind as `"keyCode:modifiers"`.
+- Clipboard goes through the AWT `Toolkit`, as Inventory Setups does for its
+  export (`InventorySetupsPlugin.exportSetup`); no file I/O, no reflection.
+  `SettingsShareTest` covers round trip, secrets, wrong group, type
+  validation and unknown keys.
+
 `bash scripts/test-template.sh` scaffolds a throwaway plugin into `$TMPDIR`, builds
 it, and proves each rule fails the build and preflight when broken.
 
