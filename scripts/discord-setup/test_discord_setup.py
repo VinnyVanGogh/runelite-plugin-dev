@@ -87,14 +87,17 @@ class SetupTest(unittest.TestCase):
         support = next(c for c in api.channels if c["name"] == "SUPPORT")
         self.assertEqual(api.channels[0]["parent_id"], support["id"])
 
-    def test_announcements_read_only_and_others_not(self):
+    def test_info_channels_read_only_and_others_not(self):
         api = FakeApi()
         run(api)
-        ann = next(c for c in api.channels if c["name"] == "announcements")
-        self.assertEqual(ann["body"]["permission_overwrites"][0]["id"], "G")
-        self.assertEqual(ann["body"]["permission_overwrites"][0]["deny"], str(ds.SEND_MESSAGES))
-        gen = next(c for c in api.channels if c["name"] == "general")
-        self.assertNotIn("permission_overwrites", gen["body"])
+        for name in ("welcome", "announcements", "rules"):
+            ch = next(c for c in api.channels if c["name"] == name)
+            self.assertEqual(ch["body"]["permission_overwrites"][0]["id"], "G", name)
+            self.assertEqual(ch["body"]["permission_overwrites"][0]["deny"],
+                             str(ds.SEND_MESSAGES), name)
+        for name in ("general", "help", "bug-reports", "suggestions"):
+            ch = next(c for c in api.channels if c["name"] == name)
+            self.assertNotIn("permission_overwrites", ch.get("body", {}), name)
 
     def test_layout_and_roles_complete(self):
         api = FakeApi()

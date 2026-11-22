@@ -36,10 +36,11 @@ TYPE_TEXT, TYPE_CATEGORY = 0, 4
 
 # (category, [channels]); a channel is (name, topic, read_only)
 LAYOUT = [
+    # All three INFO channels are read-only for @everyone (Board, 2026-11-21).
     ("INFO", [
-        ("welcome", "What this server is and where to start.", False),
+        ("welcome", "What this server is and where to start.", True),
         ("announcements", "Plugin releases and news.", True),
-        ("rules", "Five plain rules.", False),
+        ("rules", "Five plain rules.", True),
     ]),
     ("SUPPORT", [
         ("bug-reports", "Paste the report a plugin copies for you.", False),

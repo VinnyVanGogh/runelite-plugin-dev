@@ -28,7 +28,7 @@ scripts/discord-setup/discord_setup.py post-announcement announcement.md
 
 | Category | Channels |
 |---|---|
-| INFO | #welcome, #announcements (read-only for @everyone), #rules |
+| INFO | #welcome, #announcements, #rules (all three read-only for @everyone) |
 | SUPPORT | #bug-reports (existing, moved here), #suggestions, #help |
 | PLUGINS | #gim-utilities, #quest-route, #combat-and-skilling-vitals, #player-compare, #bank-views, #return-sets, #build-guard |
 | GENERAL | #general, #screenshots |
