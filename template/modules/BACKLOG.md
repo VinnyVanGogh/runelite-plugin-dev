@@ -19,6 +19,7 @@ the module is *for* and what was deliberately left out.
 | `inventory` | questpath `OwnedItems`, trimmed |
 | `stats` | new, wrapping `net.runelite.api.Experience` |
 | `storage` | GIM Utilities `PluginFiles` / `GroupService.dataFile`: the Filepath API (`a4394ac`) |
+| `scenarios` (in **core**, every plugin) | GIM `src/test/.../scenarios/`, plus Paste JSON, saved scenarios and realistic built-ins; see `core/SCENARIOS.md` |
 
 Not a module but always on: `template/perf/` (the performance kit, lesson 15),
 applied to every scaffold by `scripts/add-perf.sh`.
