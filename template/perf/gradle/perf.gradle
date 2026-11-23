@@ -13,6 +13,13 @@
 
 def perfDir = layout.projectDirectory.dir('.perf').asFile
 
+// The perf kit's test classes log with lombok's @Slf4j; the core build only
+// gives lombok to main, so give it to test sources too.
+dependencies {
+	testCompileOnly 'org.projectlombok:lombok:1.18.30'
+	testAnnotationProcessor 'org.projectlombok:lombok:1.18.30'
+}
+
 // -PperfFooBar=1 becomes -Dperf.fooBar=1 in every JVM this file launches.
 def perfSystemProperties = {
 	def out = [:]

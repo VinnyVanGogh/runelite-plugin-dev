@@ -305,7 +305,7 @@ chmod +x "$TARGET_DIR/scripts/preflight.sh" "$TARGET_DIR/scripts/hub-watch.py" \
 
 # Every plugin gets the shared performance kit: budgets are part of done.
 # Same script a retrofit uses, so the two cannot drift.
-"$HERE/add-perf.sh" "$TARGET_DIR" --slug "$SLUG" --name "$DISPLAY_NAME"
+bash "$HERE/add-perf.sh" "$TARGET_DIR" --slug "$SLUG" --name "$DISPLAY_NAME"
 
 # -------------------------------------------------------------------- icon
 
