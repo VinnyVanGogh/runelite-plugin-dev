@@ -35,7 +35,9 @@ if gradle_build; then ok "fresh scaffold builds green"; else bad "fresh scaffold
 
 for f in tools/tokens.py SETUP.md SCENARIOS.md src/test/java/com/templatetest/templatecheck/HubRulesTest.java \
 	src/test/java/com/templatetest/templatecheck/scenarios/ScenarioHarnessTest.java \
-	src/test/resources/scenarios/01-bank-visit.json; do
+	src/test/resources/scenarios/01-bank-visit.json \
+	gradle/perf.gradle docs/PERFORMANCE.md src/main/java/com/templatetest/templatecheck/PerfProbe.java \
+	src/test/java/com/templatetest/templatecheck/PerfKitTest.java; do
 	[ -e "$PLUGIN/$f" ] && ok "scaffold ships $f" || bad "scaffold is missing $f"
 done
 
