@@ -23,3 +23,14 @@ Filepath API (see `AGENTS.md`, File I/O). Nothing is written anywhere else.
 
 README images live in `docs/images/`. Use placeholder account names
 (`GIM1`, `Member 1`), never a real player's name.
+
+**Before every Hub submission or update**, update this file and the README for
+the version being submitted, retake the screenshots (one per panel tab at
+`docs/images/<tab-slug>.png`, plus each overlay state), then run:
+
+```sh
+python3 tools/hub_ready.py .
+```
+
+It must exit 0. It fails on a screenshot older than the last panel/overlay
+change, a README config key that does not exist, or a panel tab with no image.
