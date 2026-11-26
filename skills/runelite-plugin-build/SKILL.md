@@ -121,6 +121,14 @@ be run without a person.
 in-game behaviour, and never automate game input** — it violates Jagex's
 third-party client guidelines and risks the user's account.
 
+**Performance is part of done.** Every scaffold carries the perf kit
+(`scripts/add-perf.sh` retrofits an older plugin): `PerfProbe` calls around
+tick handlers, subscribers, overlay `render`, panel rebuilds and lookup queues;
+a `*PerfTest` extending `PerfHarness` per heavy path with made-up fixture data;
+`./gradlew runLowEnd` (2 CPUs, small heap) and `./gradlew perfReport` before
+declaring done. Budgets: 1 ms avg / 5 ms max client thread per tick, 0.5 ms p95
+overlay, 100 ms stall. See the plugin's `docs/PERFORMANCE.md`.
+
 So, when a change is done:
 
 1. Offer to run `./gradlew run`.

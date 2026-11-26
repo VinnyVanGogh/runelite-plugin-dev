@@ -301,6 +301,12 @@ cp "$HERE/preflight.sh" "$HERE/hub-watch.py" "$HERE/install-watcher.sh" "$HERE/p
 chmod +x "$TARGET_DIR/scripts/preflight.sh" "$TARGET_DIR/scripts/hub-watch.py" \
 	"$TARGET_DIR/scripts/install-watcher.sh" "$TARGET_DIR/scripts/pr-dash.py"
 
+# --------------------------------------------------------------------- perf
+
+# Every plugin gets the shared performance kit: budgets are part of done.
+# Same script a retrofit uses, so the two cannot drift.
+bash "$HERE/add-perf.sh" "$TARGET_DIR" --slug "$SLUG" --name "$DISPLAY_NAME"
+
 # -------------------------------------------------------------------- icon
 
 # A 1x1 transparent PNG, so the repo has a real PNG at the expected path from

@@ -19,6 +19,7 @@
 
 - Don't scan the entire scene every tick or frame. Use events such as object and npc (de)spawn to track what you care about and maintain your own collection.
 - Keep the computations in Overlays, which are run each frame, to a minimum.
+- **Performance budgets are part of done** (`docs/PERFORMANCE.md`): client thread under 1 ms average / 5 ms maximum per tick, overlay under 0.5 ms at p95, event-thread stall under 100 ms. Wrap every GameTick handler, event subscriber, overlay `render`, panel rebuild and lookup queue in `PerfProbe`, add a `*PerfTest` (extends `PerfHarness`) for each heavy path, and check `./gradlew runLowEnd` / `perfReport` before calling a change done. Monitoring code lives in `src/test` only: `java.lang.management` in `src/main` fails `HubRulesTest`.
 
 ## API Usage
 
