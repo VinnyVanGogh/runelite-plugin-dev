@@ -90,15 +90,16 @@ def doc_images(repo):
     return found
 
 
+def latest_ui_change(repo):
+    """(time, relative path) of the newest panel/overlay class change, or (0, None)."""
+    ui = [os.path.relpath(f, repo) for f in java_files(repo) if UI_NAME.search(os.path.basename(f))]
+    return max(((git_time(repo, rel), rel) for rel in ui), default=(0, None))
+
+
 def check_images(repo, images):
     """Missing images, and images older than the newest UI code change."""
     problems = []
-    ui = [os.path.relpath(f, repo) for f in java_files(repo) if UI_NAME.search(os.path.basename(f))]
-    ui_time, ui_file = 0, None
-    for rel in ui:
-        t = git_time(repo, rel)
-        if t > ui_time:
-            ui_time, ui_file = t, rel
+    ui_time, ui_file = latest_ui_change(repo)
     for doc, refs in images.items():
         for ref in refs:
             if not os.path.isfile(os.path.join(repo, ref)):
@@ -129,17 +130,18 @@ def table_key_cells(text):
             continue
         parts = [c.strip() for c in line.strip().strip("|").split("|")]
         if col is None:
-            for i, c in enumerate(parts):
-                if c.strip("` ").lower() in KEY_HEADERS:
-                    col = i
-            continue
-        if set("".join(parts)) <= set("-: "):
-            continue
-        if col < len(parts):
-            cell = parts[col].strip("` ")
-            if cell:
-                cells.append(cell)
-    return cells
+            col = key_column(parts)
+        elif col < len(parts) and not set("".join(parts)) <= set("-: "):
+            cells.append(parts[col].strip("` "))
+    return [c for c in cells if c]
+
+
+def key_column(header):
+    """Index of the key column in a table header row, or None."""
+    for i, c in enumerate(header):
+        if c.strip("` ").lower() in KEY_HEADERS:
+            return i
+    return None
 
 
 def named_keys(text, groups):
