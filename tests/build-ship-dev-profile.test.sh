@@ -208,7 +208,7 @@ t_private_output() {
 	DEV_LOADER_SHARE_DIR="$T/share" run --board "$T/board.properties" --out-dir "$T/share/plugins/out"
 	check "refuses a folder inside the share" [ "$RC" != 0 ]
 	check "says why" contains "$OUTPUT" "inside the share folder"
-	check "nothing written there" [ ! -e "$T/share/plugins/out/ship-dev.properties" ]
+	check "share subfolder never created" [ ! -e "$T/share/plugins/out" ]
 	run --board "$T/board.properties" --out-dir /Users/Shared/ship-dev-test-never
 	check "refuses /Users/Shared" [ "$RC" != 0 ]
 	check "never created" [ ! -e /Users/Shared/ship-dev-test-never ]

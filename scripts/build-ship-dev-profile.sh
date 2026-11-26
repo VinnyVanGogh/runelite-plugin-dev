@@ -306,9 +306,23 @@ fi
 
 # ------------------------------------------------------------- private output
 
-mkdir -p "$OUT_DIR"
+# Every check runs on the real path BEFORE anything is created, so a rejected
+# folder is never left behind. The folder may not exist yet: resolve its
+# nearest existing ancestor and append the parts still to be created.
 [ -L "$OUT_DIR" ] && die "$OUT_DIR is a symlink"
-OUT_REAL=$(cd "$OUT_DIR" && pwd -P)
+anc=$OUT_DIR
+rest=
+while [ ! -d "$anc" ]; do
+	[ -e "$anc" ] && die "$anc exists and is not a folder"
+	part=$(basename "$anc")
+	case "$part" in . | ..) die "--out-dir must not use '.' or '..' in a part that does not exist yet: $OUT_DIR" ;; esac
+	rest="/$part$rest"
+	anc=$(dirname "$anc")
+done
+base=$(cd "$anc" && pwd -P)
+[ "$base" = / ] && base=
+OUT_REAL="${base}${rest}"
+[ -n "$OUT_REAL" ] || OUT_REAL=/
 case "$OUT_REAL" in
 /Users/Shared | /Users/Shared/*) die "$OUT_REAL is under /Users/Shared; the output holds webhooks and must not sit where the Windows share account reads" ;;
 esac
@@ -317,6 +331,8 @@ for share in "${DEV_LOADER_SHARE_DIR:-}" "${RL_SHARE_DIR:-}"; do
 	s=$(cd "$share" && pwd -P)
 	case "$OUT_REAL" in "$s" | "$s"/*) die "$OUT_REAL is inside the share folder $s" ;; esac
 done
+mkdir -p "$OUT_REAL"
+[ "$(cd "$OUT_REAL" && pwd -P)" = "$OUT_REAL" ] || die "$OUT_REAL changed while it was being created"
 [ "$(stat -f '%u' "$OUT_REAL")" = "$(id -u)" ] || die "$OUT_REAL is not owned by you"
 chmod 700 "$OUT_REAL"
 
