@@ -310,6 +310,27 @@ else
 	warn "no icon.png"
 fi
 
+# --------------------------------------------------------------------- kit
+
+# The vendored overlay/panel kit (docs/overlay-standard.md) must be present and
+# unedited. Whether it is the *latest* kit is checked from runelite-plugin-dev
+# with scripts/kit-sync.sh --check; a plugin repo cannot see the template.
+printf '\nOverlay/panel kit\n'
+if [ ! -f .rl-kit ]; then
+	fail "no .rl-kit: the overlay/panel kit is not vendored (run scripts/kit-sync.sh <plugin> from runelite-plugin-dev)"
+else
+	kit_bad=0
+	while read -r kit_hash kit_file; do
+		case "$kit_hash" in kit-version) continue ;; esac
+		if [ ! -f "$kit_file" ]; then
+			fail "kit file missing: $kit_file"; kit_bad=1
+		elif [ "$(shasum -a 256 "$kit_file" | cut -d' ' -f1)" != "$kit_hash" ]; then
+			fail "kit file edited by hand: $kit_file (change template/kit/ in runelite-plugin-dev and re-sync)"; kit_bad=1
+		fi
+	done < .rl-kit
+	[ "$kit_bad" -eq 0 ] && pass "kit $(sed -n 's/^kit-version //p' .rl-kit) vendored and unmodified"
+fi
+
 # ------------------------------------------------------------------- build
 
 if [ "${1:-}" = "--build" ]; then
