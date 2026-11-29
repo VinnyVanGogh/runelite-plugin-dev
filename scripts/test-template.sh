@@ -24,7 +24,7 @@ bad()  { printf '  FAIL  %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
 
 printf 'scaffolding into %s\n' "$PLUGIN"
 "$HERE/new-plugin.sh" "Template Check" --dir "$PLUGIN" --author "Template Test" \
-	--with overlay,stats,pure-logic,storage --runelite "$VERSION" --no-git >"$WORK/scaffold.log" 2>&1 \
+	--with overlay,stats,pure-logic,storage,report-bug --runelite "$VERSION" --no-git >"$WORK/scaffold.log" 2>&1 \
 	|| { cat "$WORK/scaffold.log"; exit 1; }
 git -C "$PLUGIN" init -q
 git -C "$PLUGIN" add -A
