@@ -47,6 +47,16 @@ Three things that are not negotiable and cost the most when missed:
   clean `./gradlew run` is not a passing test. Hand the user something
   specific to look at and wait.
 
+## Performance budgets are part of done: ALWAYS ON (Board 2026-11-18)
+
+Every plugin carries the perf kit (`template/perf/`, `scripts/add-perf.sh`):
+client thread under 1 ms avg / 5 ms max per tick, overlay under 0.5 ms p95,
+event-thread stall under 100 ms. A change is not done until the heavy paths
+have `PerfProbe` calls and a `*PerfTest`, and `./gradlew runLowEnd` /
+`perfReport` show nothing over budget. Monitoring code stays in `src/test`;
+nothing that samples threads ships in a Hub build. Retrofit an older plugin
+with `scripts/add-perf.sh <plugin-dir>`.
+
 ## Every lesson goes back into the template: ALWAYS ON (Board 2026-11-15)
 
 Applies to every run in the RuneLite organization, in this repo or any plugin

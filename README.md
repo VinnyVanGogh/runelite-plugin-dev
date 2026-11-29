@@ -223,6 +223,59 @@ Temp HOME, fake plugin repos with a bare `origin`, and fakes for `gradlew`,
 `fzf`, `gh`, `pgrep`, `pbcopy` and `staypoint`. Passes on macOS `/bin/bash`
 3.2 and on Homebrew bash 5.
 
+## The ship-dev profile
+
+`scripts/build-ship-dev-profile.sh` builds one RuneLite profile, `ship-dev`,
+so every plugin we build is on and configured the way the Board runs it:
+
+- **Our plugins** (GIM Utilities, Combat & Skilling Vitals, Quest Route, Bank
+  Views, Return Sets, Player Compare, Build Guard): every key of their config
+  groups, plus their on/off keys, from the Board's export. All forced ON. The
+  group names are read from each plugin's `@ConfigGroup` source, not hardcoded.
+- **Everything else** (core RuneLite, Hub plugins, keybinds, layout): from the
+  base profile, the other player's export. With no `--base`, the Board's own.
+- **GIM Discord webhook keys are included** (Board's choice).
+- **Override:** Combat & Skilling Vitals "Follow game volume"
+  (`alertFollowGameVolume`) = off.
+- **Never copied** (names listed, values never printed): the `rsprofile` group
+  (display name, account hash, type), every `<group>.rsprofile.<id>.<key>`
+  account-scoped key, and, outside our plugins' groups, any key whose last
+  segment looks like a credential (password, token, secret, session, login,
+  username, email...). RuneLite itself stores no password or token as a config
+  key; the pattern guards Hub plugins. It is not applied inside our own groups,
+  so settings like `skillingSessionCount`, `skillingSessionReset` and
+  `autoResetSession` are kept.
+- **`pairingToken` is excluded** even though it sits in one of our plugins: it is
+  a pairing secret, not a setting. Re-pair on the new profile. The list is
+  `OUR_SECRET_KEYS` in the script.
+
+```sh
+# see counts per group and every excluded key name; writes nothing
+scripts/build-ship-dev-profile.sh --board /Users/Shared/RuneLite/GroupShip.properties --dry-run
+
+# build; add --base <groupmate>.properties once it arrives
+scripts/build-ship-dev-profile.sh --board /Users/Shared/RuneLite/GroupShip.properties
+```
+
+Output is `~/.runelite/ship-dev/ship-dev.properties` (folder 700, file 600). It
+holds the webhooks, so the script refuses any `--out-dir` under `/Users/Shared`
+or inside `DEV_LOADER_SHARE_DIR` / `RL_SHARE_DIR`. Import: Profiles -> Import,
+pick the file, switch to `ship-dev`.
+
+| Fact | Source (runelite/runelite master) |
+| --- | --- |
+| Plugin on/off key = `runelite.<configName, else class simple name, lower case>` | `plugins/PluginManager.java` `setPluginEnabled`; `RuneLiteConfig.GROUP_NAME = "runelite"` |
+| `rsprofile` group, `displayName`, `accountHash`, `type`; scoped key `<group>.rsprofile.<id>.<key>` | `config/ConfigManager.java` `RSPROFILE_*`, `getWholeKey` |
+
+Not verified: the exact wording of RuneLite's Profiles import button, and that
+the imported profile takes its name from the file name. Nothing here has been
+run against a live client or the Board's real export: the run sandbox could not
+read the Board's profile or the plugin repos.
+
+```sh
+bash tests/build-ship-dev-profile.test.sh
+```
+
 ## Licence
 
 BSD-2-Clause.

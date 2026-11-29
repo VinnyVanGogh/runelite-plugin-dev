@@ -56,7 +56,11 @@ public class HubRulesTest
 		new Rule("\\bProcessBuilder\\b|Runtime\\.getRuntime\\(\\)\\.exec",
 			"subprocess: an automatic rejection"),
 		new Rule("\\bURLClassLoader\\b|\\bdefineClass\\b",
-			"dynamic class loading: an automatic rejection")
+			"dynamic class loading: an automatic rejection"),
+		// Performance monitoring is dev-only (src/test: PerfMonitor, PerfWatchdog).
+		// Shipped code carries PerfProbe and nothing that samples threads or GC.
+		new Rule("\\bjava\\.lang\\.management\\b|\\bManagementFactory\\b|\\bThreadMXBean\\b",
+			"java.lang.management in shipped code: monitoring belongs in src/test (PerfMonitor), so it cannot cost a player anything")
 	);
 
 	@Test
@@ -89,6 +93,7 @@ public class HubRulesTest
 			"URL u = getClass().getResource(\"/a.png\");",
 			"Class.forName(\"x\");",
 			"new ProcessBuilder(\"ls\");",
+			"ManagementFactory.getThreadMXBean();",
 		};
 		for (String line : bad)
 		{
