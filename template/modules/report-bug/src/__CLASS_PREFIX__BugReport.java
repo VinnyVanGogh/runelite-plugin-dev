@@ -82,7 +82,7 @@ final class __CLASS_PREFIX__BugReport
 
 		Map<String, String> safe = redact(in.settings, in.extraSecretKeys);
 		sb.append("**Settings**\n```json\n")
-			.append(gson.newBuilder().setPrettyPrinting().create().toJson(safe))
+			.append(gson.newBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(safe))
 			.append("\n```\n");
 
 		if (!in.recentLog.isEmpty())
