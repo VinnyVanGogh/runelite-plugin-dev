@@ -40,7 +40,9 @@ What the script does that matters:
 - vendors the Hub scripts into `scripts/` so they work with no shared paths;
 - sets `@PluginDescriptor(internalName)` so the Filepath API works;
 - ships `HubRulesTest`, which fails `./gradlew build` on `java.io.File`,
-  `RUNELITE_DIR`, `getResource(`, reflection, subprocesses and class loading;
+  `RUNELITE_DIR`, `getResource(`, reflection, subprocesses and class loading,
+  and on any string literal the RuneLite font cannot draw (a broken-box glyph;
+  `// glyph-ok` on the line opts out a literal that is never displayed);
 - ships `tools/tokens.py` (the Hub's automatic review skips plugins over 200k
   tokens) and `SETUP.md`, and gitignores agent files.
 

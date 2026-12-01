@@ -147,6 +147,16 @@ else
 	pass "no monitoring code in shipped sources"
 fi
 
+# A quick triage only: HubRulesTest is the gate, because it asks the real
+# RuneLite font (FontManager.getRunescapeFont().canDisplayUpTo). This lists
+# every non-ASCII character in code so you see it before the test names it.
+if out=$(LC_ALL=C hits '[^[:print:][:space:]]' | grep -v 'glyph-ok'); [ -n "$out" ]; then
+	warn "non-ASCII in shipped sources — the RuneLite font may draw it as a broken box; HubRulesTest (stringLiteralsOnlyUseGlyphsTheRuneLiteFontDraws) fails if so"
+	printf '%s\n' "$out" | sed 's/^/         /'
+else
+	pass "no non-ASCII characters in shipped sources"
+fi
+
 if out=$(hits 'log\.info'); [ -n "$out" ]; then
 	warn "log.info — fine once at startup, pollutes user logs per-event. Prefer log.debug"
 	printf '%s\n' "$out" | sed 's/^/         /'

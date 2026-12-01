@@ -64,6 +64,7 @@
 ## Resources & Assets
 
 - Load resources with `getResourceAsStream`, never `getResource`, even to check a resource exists: the plugin runs from inside a jar. `HubRulesTest` fails the build on `getResource(`.
+- **Only draw glyphs the RuneLite font has.** RuneLite renders all Swing text in the RuneScape font, which lacks emoji, gears, arrows and most symbols: they show as a broken box. `HubRulesTest.stringLiteralsOnlyUseGlyphsTheRuneLiteFontDraws` checks every string literal in `src/main` with `FontManager.getRunescapeFont().canDisplayUpTo` and fails naming the file, line and string. Use ASCII words or a bundled icon instead. A literal never shown in Swing may carry `// glyph-ok` on its line. Every plugin inherits this because the test ships in the template.
 
 - Optimize icon PNGs. Java loads images at full resolution in memory (`width × height × 4` bytes), so a seemingly small file can use significant memory.
 - Ensure PNGs are actually PNGs — do not rename JPEGs or ICOs to `.png`.

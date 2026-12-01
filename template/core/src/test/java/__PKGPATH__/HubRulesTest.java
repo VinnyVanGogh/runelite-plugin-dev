@@ -2,6 +2,7 @@ package __PACKAGE__;
 
 import static org.junit.Assert.assertTrue;
 
+import java.awt.Font;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,6 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import net.runelite.client.ui.FontManager;
 import org.junit.Test;
 
 /**
@@ -111,6 +113,95 @@ public class HubRulesTest
 			String code = stripCommentsAndStrings(line);
 			assertTrue("false positive: " + line, RULES.stream().noneMatch(r -> r.pattern.matcher(code).find()));
 		}
+	}
+
+	/** Marker a line can carry when a non-RuneLite-font character in a literal is deliberate (never drawn in Swing). */
+	private static final String GLYPH_OK = "glyph-ok";
+
+	/**
+	 * RuneLite draws every Swing label, tooltip, button and config row in the
+	 * RuneScape font. A character that font lacks renders as a broken box
+	 * (GIM's Quick Settings label did). Every string literal in shipped code
+	 * has to be drawable, so a stray arrow, emoji or gear fails here and is sent
+	 * back instead of reaching a player. Put {@code glyph-ok} in a comment on
+	 * the same line for a literal that is never displayed.
+	 */
+	@Test
+	public void stringLiteralsOnlyUseGlyphsTheRuneLiteFontDraws() throws IOException
+	{
+		Font font = FontManager.getRunescapeFont();
+		List<String> violations = new ArrayList<>();
+		for (Path file : javaFiles())
+		{
+			violations.addAll(undisplayableLiterals(file.toString(),
+				new String(Files.readAllBytes(file), StandardCharsets.UTF_8), font));
+		}
+		assertTrue("String literals the RuneLite font cannot draw (they show as a broken box):\n  "
+			+ String.join("\n  ", violations), violations.isEmpty());
+	}
+
+	/** The glyph check has to fail on the broken box and pass on plain text, or its silence means nothing. */
+	@Test
+	public void glyphCheckCatchesWhatItClaims()
+	{
+		Font font = FontManager.getRunescapeFont();
+		// U+2699 GEAR and U+1F680 ROCKET are not in the RuneScape font.
+		String broken = "String label = \"\\u2699 Quick Settings\"; String tip = \"Go 🚀\";";
+		List<String> found = undisplayableLiterals("Fixture.java", broken, font);
+		assertTrue("expected both broken strings to be named, got " + found, found.size() == 2);
+		assertTrue("the failure must name the file and the string: " + found.get(0),
+			found.get(0).startsWith("Fixture.java:1") && found.get(0).contains("Quick Settings"));
+
+		assertTrue("plain ASCII must pass",
+			undisplayableLiterals("Fixture.java", "String s = \"Quick Settings (3 of 10) - ok!\";", font).isEmpty());
+		assertTrue("a comment is not displayed",
+			undisplayableLiterals("Fixture.java", "// \"⚙\"\n/* ⚙ */", font).isEmpty());
+		assertTrue("glyph-ok opts a line out",
+			undisplayableLiterals("Fixture.java", "String s = \"⚙\"; // " + GLYPH_OK, font).isEmpty());
+	}
+
+	/** One {@code file:line  "text"} entry per string literal in {@code src} that {@code font} cannot draw. */
+	static List<String> undisplayableLiterals(String name, String src, Font font)
+	{
+		List<String> out = new ArrayList<>();
+		String[] lines = src.split("\n", -1);
+		int i = 0;
+		int line = 1;
+		while (i < src.length())
+		{
+			int end = commentOrLiteralEnd(src, i);
+			if (end < 0)
+			{
+				line += src.charAt(i++) == '\n' ? 1 : 0;
+				continue;
+			}
+			if (src.charAt(i) == '"' && end - i >= 2)
+			{
+				String text = unescapeUnicode(src.substring(i + 1, end - 1));
+				if (font.canDisplayUpTo(text) != -1 && !lines[line - 1].contains(GLYPH_OK))
+				{
+					out.add(name + ":" + line + "  \"" + text + "\"  has a character the RuneLite font cannot draw");
+				}
+			}
+			for (int k = i; k < end; k++)
+			{
+				line += src.charAt(k) == '\n' ? 1 : 0;
+			}
+			i = end;
+		}
+		return out;
+	}
+
+	/** Java resolves {@code \}{@code uXXXX} before lexing; do the same so an escaped glyph is checked too. */
+	private static String unescapeUnicode(String s)
+	{
+		Matcher m = Pattern.compile("\\\\u+([0-9a-fA-F]{4})").matcher(s);
+		StringBuilder sb = new StringBuilder();
+		while (m.find())
+		{
+			m.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(m.group(1), 16))));
+		}
+		return m.appendTail(sb).toString();
 	}
 
 	private static List<Path> javaFiles() throws IOException
