@@ -1,0 +1,120 @@
+import org.gradle.api.JavaVersion
+import org.gradle.api.tasks.JavaExec
+
+// Gradle init script used by scripts/dev-loader.sh to attach Java Flight
+// Recorder to the host plugin's `run` (JavaExec) task without editing any
+// plugin's build.gradle or source files.
+//
+// Properties passed by dev-loader.sh:
+//   -PdevLoaderJfrFile=<path>       output .jfr recording path (required)
+//   -PdevLoaderJfrRepo=<dir>        optional disk repository for --perf-live
+//   -PdevLoaderJfrMaxSize=<size>    optional max recording size (default 256m)
+
+def attachedRunTasks = new LinkedHashSet()
+String requestedJfrFile = null
+
+gradle.projectsEvaluated {
+	def startProps = gradle.startParameter.projectProperties
+	requestedJfrFile = startProps['devLoaderJfrFile']?.toString()
+	gradle.rootProject.allprojects { proj ->
+		if (!requestedJfrFile) {
+			def prop = proj.findProperty('devLoaderJfrFile')
+			if (prop) {
+				requestedJfrFile = prop.toString()
+			}
+		}
+		proj.tasks.withType(JavaExec).matching { it.name == 'run' }.configureEach { JavaExec runTask ->
+			def jfrFile = startProps['devLoaderJfrFile'] ?: proj.findProperty('devLoaderJfrFile')
+			if (!jfrFile) {
+				return
+			}
+
+			def jfrRepo = startProps['devLoaderJfrRepo'] ?: proj.findProperty('devLoaderJfrRepo')
+			def maxSize = (startProps['devLoaderJfrMaxSize'] ?: proj.findProperty('devLoaderJfrMaxSize') ?: '256m').toString()
+			def jfrFileStr = jfrFile.toString()
+
+			def quoteJfrVal = { String v ->
+				v.contains(' ') || v.contains(',') ? "\"${v}\"" : v
+			}
+
+			def flightOpts = 'stackdepth=128'
+			if (jfrRepo) {
+				flightOpts += ",repository=${quoteJfrVal(jfrRepo.toString())}"
+			}
+			runTask.jvmArgs("-XX:FlightRecorderOptions=${flightOpts}".toString())
+
+			def startOpts = [
+				'dumponexit=true',
+				"filename=${quoteJfrVal(jfrFileStr)}",
+				'settings=profile',
+				'disk=true',
+				"maxsize=${maxSize}",
+			]
+
+			// flush-interval was introduced in JDK 14 (JEP 349) and causes a VM
+			// startup error on JDK 11. Only pass it when --perf-live is active and
+			// the target JVM is 14+.
+			if (jfrRepo) {
+				int major = 0
+				try {
+					def launcher = runTask.javaLauncher.orNull
+					if (launcher != null) {
+						major = launcher.metadata.languageVersion.asInt()
+					}
+				} catch (Throwable ignored) {
+					// Older Gradle versions without JavaExec.javaLauncher.
+				}
+				if (major == 0) {
+					major = JavaVersion.current().majorVersion.toInteger()
+				}
+				if (major >= 14) {
+					startOpts << 'flush-interval=1s'
+				}
+			}
+
+			runTask.jvmArgs("-XX:StartFlightRecording=${startOpts.join(',')}".toString())
+			attachedRunTasks.add(runTask)
+		}
+	}
+}
+
+gradle.taskGraph.whenReady { taskGraph ->
+	if (!requestedJfrFile) {
+		return
+	}
+	boolean executedAttached = attachedRunTasks.any { taskGraph.hasTask(it) }
+	if (executedAttached) {
+		return
+	}
+	def nonJavaExecRuns = []
+	def unscheduledJavaExecRuns = []
+	def otherJavaExec = []
+	gradle.rootProject.allprojects { p ->
+		if (p.tasks.names.contains('run')) {
+			def t = p.tasks.findByName('run')
+			if (t instanceof JavaExec) {
+				unscheduledJavaExecRuns << t.path
+			} else if (t != null) {
+				nonJavaExecRuns << "${t.path} (${t.class.simpleName})"
+			}
+		}
+		p.tasks.withType(JavaExec).names.each { n ->
+			if (n != 'run') {
+				otherJavaExec << "${p.path == ':' ? '' : p.path}:${n}"
+			}
+		}
+	}
+	def detail
+	if (!unscheduledJavaExecRuns.isEmpty()) {
+		detail = "JavaExec 'run' task(s) ${unscheduledJavaExecRuns.join(', ')} did not run in this build"
+	} else if (!nonJavaExecRuns.isEmpty()) {
+		detail = "found 'run' task(s) ${nonJavaExecRuns.join(', ')}, none of which is a JavaExec task"
+	} else if (!otherJavaExec.isEmpty()) {
+		detail = "no JavaExec task named 'run' was found (other JavaExec tasks: ${otherJavaExec.join(', ')})"
+	} else {
+		detail = "no JavaExec task named 'run' was found in any project"
+	}
+	gradle.rootProject.logger.warn(
+		"WARNING [dev-loader jfr-init.gradle]: JFR recording flags were NOT attached to any executed 'run' task (${detail}); no recording will be written to ${requestedJfrFile}."
+	)
+}
