@@ -12,6 +12,9 @@
 #   scripts/dev-loader.sh --install-only   build and copy the jars as <slug>.jar, no client
 #   scripts/dev-loader.sh --restore        undo a session that died mid-way
 #   scripts/dev-loader.sh --no-publish-share   skip copying the jars to the Windows share
+#   scripts/dev-loader.sh --no-perf        disable Java Flight Recorder perf monitoring
+#   scripts/dev-loader.sh --perf-live      log per-plugin CPU share once a minute while running
+#   scripts/dev-loader.sh --perf-summary [FILE]  summarize the latest (or given) .perf/*.jfr recording
 #
 # What it does, in order:
 #   1. Refuses while any RuneLite client is open: both would write the same
@@ -68,8 +71,15 @@ MAIN_BRANCH="main"
 GRADLEW="${DEV_LOADER_GRADLEW:-./gradlew}" # the tests swap in a fake
 # The folder shared over SMB as \\<mac>\RuneLite for the Windows PC, and the
 # script that fills its plugins/ folder. The tests point both elsewhere.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SHARE_ROOT="${DEV_LOADER_SHARE_DIR:-/Users/Shared/RuneLite}"
-PUBLISH_SCRIPT="${DEV_LOADER_PUBLISH:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/publish-runelite-share.sh}"
+PUBLISH_SCRIPT="${DEV_LOADER_PUBLISH:-$SCRIPT_DIR/publish-runelite-share.sh}"
+PERF_DIR="${DEV_LOADER_PERF_DIR:-$REPO_ROOT/.perf}"
+PERF_SUMMARY_SCRIPT="${DEV_LOADER_PERF_SUMMARY:-$SCRIPT_DIR/perf-summary.sh}"
+JFR_INIT_SCRIPT="${DEV_LOADER_JFR_INIT:-$SCRIPT_DIR/perf/jfr-init.gradle}"
+JFR_LIVE_JAVA="$SCRIPT_DIR/perf/JfrLive.java"
+PERF_LIVE_INTERVAL="${DEV_LOADER_PERF_LIVE_INTERVAL:-60}"
 ASK="Give me status and what each one does, and plan what to do with them."
 TAB=$'\t'
 
@@ -83,6 +93,15 @@ PLUGIN_ARG=""
 KEEP_SESSION=0
 INSTALL_ONLY=0
 PUBLISH_SHARE=1
+PERF=1
+PERF_LIVE=0
+PERF_SUMMARY_MODE=0
+PERF_SUMMARY_FILE=""
+PERF_JAVA=""
+PERF_FILE=""
+PERF_REPO_DIR=""
+PERF_LIVE_PID=""
+PERF_FINISHED=0
 RESTORE=0
 CLEANUP_ARMED=0
 WT_ROOT=""
@@ -113,7 +132,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,15s/^# \{0,1\}//p' "$0"
+	sed -n '3,18s/^# \{0,1\}//p' "$0"
 }
 
 parse_args() {
@@ -132,6 +151,16 @@ parse_args() {
 		--install-only) INSTALL_ONLY=1 ;;
 		--publish-share) PUBLISH_SHARE=1 ;;
 		--no-publish-share) PUBLISH_SHARE=0 ;;
+		--perf) PERF=1 ;;
+		--no-perf) PERF=0 PERF_LIVE=0 ;;
+		--perf-live) PERF=1 PERF_LIVE=1 ;;
+		--perf-summary)
+			PERF_SUMMARY_MODE=1
+			if [ $# -ge 2 ]; then
+				case "$2" in -*) ;; *) PERF_SUMMARY_FILE=$2; shift ;; esac
+			fi
+			;;
+		--perf-summary=*) PERF_SUMMARY_MODE=1 PERF_SUMMARY_FILE=${1#*=} ;;
 		--restore) RESTORE=1 ;;
 		-h | --help) usage; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
@@ -343,15 +372,18 @@ wait_for_client_exit() { # the client saves its profile on the way out; restore 
 on_exit() {
 	local rc=$?
 	trap - EXIT INT TERM
+	stop_perf_live
 	if [ "$CLEANUP_ARMED" = 2 ]; then # --install-only: only temporary worktrees to drop
 		remove_worktrees
 		[ -n "$WT_ROOT" ] && [ -d "$WT_ROOT" ] && rmdir "$WT_ROOT" 2>/dev/null
 		rm -f "$LOCK"
 	elif [ "$CLEANUP_ARMED" = 1 ]; then
 		if wait_for_client_exit; then
+			finish_perf
 			restore_all
 			rm -f "$LOCK"
 		else
+			cleanup_perf_repo
 			warn "RuneLite is still running. Close it, then run: $0 --restore"
 		fi
 	fi
@@ -744,8 +776,162 @@ stash_jars() { # earlier jars of a picked plugin would load twice: move them to 
 	done
 }
 
+# ---------------------------------------------------- JFR performance monitor
+
+find_java_bin() {
+	if [ -n "${DEV_LOADER_JAVA:-}" ]; then
+		[ -x "$DEV_LOADER_JAVA" ] && { printf '%s' "$DEV_LOADER_JAVA"; return 0; }
+		command -v "$DEV_LOADER_JAVA" 2>/dev/null && return 0
+		return 1
+	fi
+	if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+		printf '%s' "$JAVA_HOME/bin/java"
+		return 0
+	fi
+	command -v java 2>/dev/null
+}
+
+find_jfr_bin() {
+	local java_bin=$1 java_home
+	if [ -n "${DEV_LOADER_JFR:-}" ]; then
+		[ -x "$DEV_LOADER_JFR" ] && { printf '%s' "$DEV_LOADER_JFR"; return 0; }
+		command -v "$DEV_LOADER_JFR" 2>/dev/null && return 0
+		return 1
+	fi
+	command -v jfr 2>/dev/null && return 0
+	if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/jfr" ]; then
+		printf '%s' "$JAVA_HOME/bin/jfr"
+		return 0
+	fi
+	# On macOS /usr/bin/java dispatches to the active JDK while /usr/bin/jfr
+	# does not exist; ask java itself for java.home.
+	java_home=$("$java_bin" -XshowSettings:properties -version 2>&1 |
+		sed -n 's/^[[:space:]]*java\.home[[:space:]]*=[[:space:]]*//p' | head -n 1)
+	if [ -n "$java_home" ] && [ -x "$java_home/bin/jfr" ]; then
+		printf '%s' "$java_home/bin/jfr"
+		return 0
+	fi
+	return 1
+}
+
+java_major_version() {
+	local ver
+	ver=$("$1" -XshowSettings:properties -version 2>&1 |
+		sed -n 's/^[[:space:]]*java\.specification\.version[[:space:]]*=[[:space:]]*//p' | head -n 1)
+	case "$ver" in
+	1.*) printf '%s' "${ver#1.}" ;;
+	*[!0-9]* | '') printf '0' ;;
+	*) printf '%s' "$ver" ;;
+	esac
+}
+
+prepare_perf() {
+	[ "$PERF" = 1 ] || return 0
+	PERF_JAVA=$(find_java_bin) || {
+		warn "java is not installed; starting without JFR perf monitoring (pass --no-perf to silence)."
+		PERF=0 PERF_LIVE=0
+		return 0
+	}
+	if ! find_jfr_bin "$PERF_JAVA" >/dev/null; then
+		warn "Java Flight Recorder (jfr) is not available with the installed JDK ($PERF_JAVA); starting without perf monitoring (install JDK 11+ or set JAVA_HOME, or pass --no-perf)."
+		PERF=0 PERF_LIVE=0
+		return 0
+	fi
+	if [ ! -f "$JFR_INIT_SCRIPT" ]; then
+		warn "JFR init script missing ($JFR_INIT_SCRIPT); starting without perf monitoring."
+		PERF=0 PERF_LIVE=0
+		return 0
+	fi
+
+	PERF_FILE="$PERF_DIR/session-$(date +%Y%m%d-%H%M%S).jfr"
+	if ! is_dry; then
+		mkdir -p "$PERF_DIR" || {
+			warn "could not create perf directory $PERF_DIR; starting without perf monitoring."
+			PERF=0 PERF_LIVE=0 PERF_FILE=""
+			return 0
+		}
+	fi
+
+	if [ "$PERF_LIVE" = 1 ]; then
+		local major
+		major=$(java_major_version "$PERF_JAVA")
+		if [ "$major" -lt 14 ]; then
+			warn "--perf-live requires JDK 14+ (found JDK $major); recording will still be summarized on exit."
+			PERF_LIVE=0
+		elif [ ! -f "$JFR_LIVE_JAVA" ]; then
+			warn "live perf watcher missing ($JFR_LIVE_JAVA); recording will still be summarized on exit."
+			PERF_LIVE=0
+		elif is_dry; then
+			PERF_REPO_DIR="\$TMPDIR/dev-loader-jfr.XXXX"
+		else
+			PERF_REPO_DIR=$(mktemp -d "${TMPDIR:-/tmp}/dev-loader-jfr.XXXXXX") || {
+				warn "could not create temp JFR repository; disabling --perf-live."
+				PERF_LIVE=0 PERF_REPO_DIR=""
+			}
+		fi
+	fi
+}
+
+start_perf_live() {
+	[ "$PERF_LIVE" = 1 ] && [ -n "$PERF_REPO_DIR" ] || return 0
+	if is_dry; then
+		say "  [dry-run] start live perf view (every ${PERF_LIVE_INTERVAL}s): $PERF_JAVA $JFR_LIVE_JAVA $PERF_REPO_DIR --interval $PERF_LIVE_INTERVAL"
+		return 0
+	fi
+	"$PERF_JAVA" "$JFR_LIVE_JAVA" "$PERF_REPO_DIR" --interval "$PERF_LIVE_INTERVAL" &
+	PERF_LIVE_PID=$!
+}
+
+stop_perf_live() {
+	if [ -n "$PERF_LIVE_PID" ]; then
+		kill "$PERF_LIVE_PID" 2>/dev/null || true
+		wait "$PERF_LIVE_PID" 2>/dev/null || true
+		PERF_LIVE_PID=""
+	fi
+}
+
+cleanup_perf_repo() {
+	if [ -n "$PERF_REPO_DIR" ] && [ -d "$PERF_REPO_DIR" ]; then
+		rm -rf "$PERF_REPO_DIR" 2>/dev/null || true
+	fi
+	PERF_REPO_DIR=""
+}
+
+finish_perf() {
+	[ "$PERF_FINISHED" = 0 ] || return 0
+	PERF_FINISHED=1
+	stop_perf_live
+	cleanup_perf_repo
+	[ "$PERF" = 1 ] && [ -n "$PERF_FILE" ] || return 0
+	if is_dry; then
+		say "  [dry-run] summarize perf recording on exit: $PERF_SUMMARY_SCRIPT $PERF_FILE"
+		return 0
+	fi
+	if [ ! -s "$PERF_FILE" ]; then
+		say "Perf: no JFR recording written at $PERF_FILE"
+		return 0
+	fi
+	if [ ! -x "$PERF_SUMMARY_SCRIPT" ]; then
+		warn "perf summary script missing or not executable ($PERF_SUMMARY_SCRIPT); recording kept at $PERF_FILE"
+		return 0
+	fi
+	say ""
+	DEV_LOADER_PERF_DIR="$PERF_DIR" "$PERF_SUMMARY_SCRIPT" "$PERF_FILE" ||
+		warn "perf summary failed; recording kept at $PERF_FILE"
+}
+
+cmd_perf_summary() {
+	[ -x "$PERF_SUMMARY_SCRIPT" ] || die "perf summary script not found: $PERF_SUMMARY_SCRIPT"
+	if [ -n "$PERF_SUMMARY_FILE" ]; then
+		DEV_LOADER_PERF_DIR="$PERF_DIR" "$PERF_SUMMARY_SCRIPT" "$PERF_SUMMARY_FILE"
+	else
+		DEV_LOADER_PERF_DIR="$PERF_DIR" "$PERF_SUMMARY_SCRIPT"
+	fi
+}
+
 launch() {
-	local args="--developer-mode --debug" others="" i=1
+	local args="--developer-mode --debug" others="" i=1 rc=0
+	local -a gradle_args=()
 	# Without a RuneLite account session the client cannot pull a synced
 	# profile from the cloud over the Hub change, or push that change up.
 	[ "$KEEP_SESSION" = 1 ] || args="$args --sessionfile $SESSION_REL"
@@ -753,11 +939,25 @@ launch() {
 		others="$others, ${P_NAME[$i]}"
 		i=$((i + 1))
 	done
+	prepare_perf
+	gradle_args=(run "--args=$args")
+	if [ "$PERF" = 1 ] && [ -n "$PERF_FILE" ]; then
+		gradle_args+=(--init-script "$JFR_INIT_SCRIPT" "-PdevLoaderJfrFile=$PERF_FILE")
+		if [ "$PERF_LIVE" = 1 ] && [ -n "$PERF_REPO_DIR" ]; then
+			gradle_args+=("-PdevLoaderJfrRepo=$PERF_REPO_DIR")
+		fi
+		say "Perf monitoring on (JFR -> $PERF_FILE; pass --no-perf to disable)."
+	elif is_dry; then
+		say "  [dry-run] perf monitoring: off"
+	fi
 	[ -f "$RL_DIR/credentials.properties" ] ||
 		say "Note: no Jagex launcher credentials file. Log in with the client's Jagex account panel, or see the README."
 	say "Launching the dev client from ${P_NAME[0]}${others:+ with ${others#, } sideloaded}. Close it to put everything back."
 	act "forget any earlier dev session" rm -f "$STATE_DIR/session"
-	act "start the dev client" run_gradle "${P_SRC[0]}" run "--args=$args"
+	start_perf_live
+	act "start the dev client" run_gradle "${P_SRC[0]}" "${gradle_args[@]}" || rc=$?
+	finish_perf
+	return "$rc"
 }
 
 arm_cleanup() {
@@ -772,6 +972,10 @@ arm_cleanup() {
 main() {
 	local i
 	parse_args "$@"
+	if [ "$PERF_SUMMARY_MODE" = 1 ]; then
+		cmd_perf_summary
+		return
+	fi
 	if [ "$RESTORE" = 1 ]; then
 		cmd_restore
 		return

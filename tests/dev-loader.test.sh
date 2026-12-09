@@ -36,9 +36,11 @@ setup() {
 	export HOME="$T/home"
 	export DEV_LOADER_PLUGIN_DIR="$T/plugins"
 	export FAKE_STATE="$T/fake"
-	# Never the real /Users/Shared/RuneLite: absent unless a test creates it.
+	# Never the real /Users/Shared/RuneLite or repo .perf: absent unless a test creates it.
 	export DEV_LOADER_SHARE_DIR="$T/share"
 	export DEV_LOADER_PUBLISH="$HERE/../scripts/publish-runelite-share.sh"
+	export DEV_LOADER_PERF_DIR="$T/.perf"
+	export DEV_LOADER_PERF_SUMMARY="$HERE/../scripts/perf-summary.sh"
 	export GIT_CONFIG_NOSYSTEM=1
 	export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 	export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
@@ -554,6 +556,77 @@ test_dry_run_changes_nothing() {
 	check "printed the report" contains "$out" "PR #7"
 	check "nothing ran gradle" [ ! -s "$FAKE_STATE/gradle.log" ]
 	check "no clipboard" [ ! -e "$FAKE_STATE/clipboard" ]
+	check "no perf dir created" [ ! -e "$DEV_LOADER_PERF_DIR" ]
+	check "dry-run mentions JFR" contains "$out" "jfr-init.gradle"
+}
+
+test_perf_jfr_enabled_by_default_and_summarizes_on_exit() {
+	two_plugins
+	local fixture="$HERE/fixtures/sample-session.jfr"
+	# Have the fake client copy the recorded fixture to the -PdevLoaderJfrFile path.
+	printf '%s\n' \
+		'jfr_out=$(grep -oE -- "-PdevLoaderJfrFile=[^ ]+" "$FAKE_STATE/gradle.log" | tail -n 1 | cut -d= -f2-)' \
+		"cp '$fixture' \"\$jfr_out\"" > "$FAKE_STATE/on-run"
+	local out log
+	out=$(printf '\n' | loader --all --fast)
+	log=$(cat "$FAKE_STATE/gradle.log")
+	check "passes jfr init script" contains "$log" "--init-script"
+	check "init script path" contains "$log" "scripts/perf/jfr-init.gradle"
+	check "passes jfr output file in .perf" contains "$log" "-PdevLoaderJfrFile=$DEV_LOADER_PERF_DIR/session-"
+	check "summary printed on exit" contains "$out" "=== Dev Loader Perf Summary ==="
+	check "summary includes combatvitals" contains "$out" "com.vinnyvangogh.combatvitals"
+	check "summary includes gim" contains "$out" "com.vinnyvangogh.gim"
+	check "summary includes other code" contains "$out" "other (RuneLite/game/3p)"
+	check "summary includes EDT stalls" contains "$out" "EDT stalls (>100 ms):"
+}
+
+test_no_perf_flag_disables_jfr() {
+	two_plugins
+	local out log
+	out=$(printf '\n' | loader --plugins group-ironman --fast --no-perf)
+	log=$(cat "$FAKE_STATE/gradle.log")
+	check "no init script passed" lacks "$log" "--init-script"
+	check "no jfr file passed" lacks "$log" "devLoaderJfrFile"
+	check "no perf dir created" [ ! -e "$DEV_LOADER_PERF_DIR" ]
+	check "no perf summary printed" lacks "$out" "Dev Loader Perf Summary"
+}
+
+test_perf_live_passes_repo_and_cleans_up() {
+	two_plugins
+	printf '%s\n' \
+		'repo=$(grep -oE -- "-PdevLoaderJfrRepo=[^ ]+" "$FAKE_STATE/gradle.log" | tail -n 1 | cut -d= -f2-)' \
+		'printf "%s" "$repo" > "$FAKE_STATE/jfr-repo-path"' \
+		'[ -d "$repo" ] && touch "$FAKE_STATE/jfr-repo-existed"' > "$FAKE_STATE/on-run"
+	local log repo
+	printf '\n' | DEV_LOADER_PERF_LIVE_INTERVAL=60 loader --plugins group-ironman --fast --perf-live >/dev/null
+	log=$(cat "$FAKE_STATE/gradle.log")
+	repo=$(cat "$FAKE_STATE/jfr-repo-path" 2>/dev/null || true)
+	check "passes jfr repo property" contains "$log" "-PdevLoaderJfrRepo="
+	check "temp jfr repo existed during run" [ -e "$FAKE_STATE/jfr-repo-existed" ]
+	check "temp jfr repo cleaned up on exit" [ ! -d "$repo" ]
+}
+
+test_perf_summary_command_reads_latest_and_explicit_file() {
+	local fixture="$HERE/fixtures/sample-session.jfr"
+	mkdir -p "$DEV_LOADER_PERF_DIR"
+	cp "$fixture" "$DEV_LOADER_PERF_DIR/session-20261209-100000.jfr"
+	touch "$FAKE_STATE/running" # --perf-summary works even while RuneLite is open
+	local out
+	out=$(loader --perf-summary </dev/null)
+	check "summarized latest recording" contains "$out" "session-20261209-100000.jfr"
+	check "printed combatvitals" contains "$out" "com.vinnyvangogh.combatvitals"
+	out=$(loader --perf-summary "$fixture" </dev/null)
+	check "summarized explicit recording" contains "$out" "sample-session.jfr"
+}
+
+test_missing_jfr_warns_and_still_launches() {
+	two_plugins
+	local out log
+	out=$(printf '\n' | DEV_LOADER_JFR=/nonexistent/jfr loader --plugins group-ironman --fast)
+	log=$(cat "$FAKE_STATE/gradle.log")
+	check "warns jfr unavailable" contains "$out" "Java Flight Recorder (jfr) is not available"
+	check "still launches client" contains "$log" "group-ironman-plugin run --args"
+	check "omits init script when jfr missing" lacks "$log" "--init-script"
 }
 
 # ---------------------------------------------------------------------- run

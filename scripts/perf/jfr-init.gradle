@@ -1,0 +1,68 @@
+import org.gradle.api.JavaVersion
+import org.gradle.api.tasks.JavaExec
+
+// Gradle init script used by scripts/dev-loader.sh to attach Java Flight
+// Recorder to the host plugin's `run` (JavaExec) task without editing any
+// plugin's build.gradle or source files.
+//
+// Properties passed by dev-loader.sh:
+//   -PdevLoaderJfrFile=<path>       output .jfr recording path (required)
+//   -PdevLoaderJfrRepo=<dir>        optional disk repository for --perf-live
+//   -PdevLoaderJfrMaxSize=<size>    optional max recording size (default 256m)
+
+gradle.projectsEvaluated {
+	allprojects { proj ->
+		proj.tasks.matching { it.name == 'run' && it instanceof JavaExec }.configureEach { JavaExec runTask ->
+			def startProps = proj.gradle.startParameter.projectProperties
+			def jfrFile = startProps['devLoaderJfrFile'] ?: proj.findProperty('devLoaderJfrFile')
+			if (!jfrFile) {
+				return
+			}
+
+			def jfrRepo = startProps['devLoaderJfrRepo'] ?: proj.findProperty('devLoaderJfrRepo')
+			def maxSize = (startProps['devLoaderJfrMaxSize'] ?: proj.findProperty('devLoaderJfrMaxSize') ?: '256m').toString()
+			def jfrFileStr = jfrFile.toString()
+
+			def quoteJfrVal = { String v ->
+				v.contains(' ') || v.contains(',') ? "\"${v}\"" : v
+			}
+
+			def flightOpts = 'stackdepth=128'
+			if (jfrRepo) {
+				flightOpts += ",repository=${quoteJfrVal(jfrRepo.toString())}"
+			}
+			runTask.jvmArgs("-XX:FlightRecorderOptions=${flightOpts}".toString())
+
+			def startOpts = [
+				'dumponexit=true',
+				"filename=${quoteJfrVal(jfrFileStr)}",
+				'settings=profile',
+				'disk=true',
+				"maxsize=${maxSize}",
+			]
+
+			// flush-interval was introduced in JDK 14 (JEP 349) and causes a VM
+			// startup error on JDK 11. Only pass it when --perf-live is active and
+			// the target JVM is 14+.
+			if (jfrRepo) {
+				int major = 0
+				try {
+					def launcher = runTask.javaLauncher.orNull
+					if (launcher != null) {
+						major = launcher.metadata.languageVersion.asInt()
+					}
+				} catch (Throwable ignored) {
+					// Older Gradle versions without JavaExec.javaLauncher.
+				}
+				if (major == 0) {
+					major = JavaVersion.current().majorVersion.toInteger()
+				}
+				if (major >= 14) {
+					startOpts << 'flush-interval=1s'
+				}
+			}
+
+			runTask.jvmArgs("-XX:StartFlightRecording=${startOpts.join(',')}".toString())
+		}
+	}
+}
