@@ -256,7 +256,8 @@ test_launch_never_loads_a_plugin_twice() {
 	log=$(cat "$FAKE_STATE/gradle.log")
 	check "other plugin sideloaded" contains "$during" "dev-loader--combat-vitals.jar"
 	check "GIM not sideloaded" lacks "$during" "dev-loader--group-ironman.jar"
-	check "client runs from GIM even when picked second" contains "$log" "group-ironman-plugin run --args=--developer-mode --debug --sessionfile dev-loader/session"
+	check "client runs from GIM even when picked second" contains "$log" "group-ironman-plugin run --args=--developer-mode --sessionfile dev-loader/session"
+	check "no --debug by default" lacks "$log" "--debug"
 	check "--fast skips tests" lacks "$log" " test"
 	check "sideloaded jar removed after exit" [ ! -e "$RL/sideloaded-plugins/dev-loader--combat-vitals.jar" ]
 }
@@ -553,6 +554,10 @@ test_dry_run_changes_nothing() {
 	check "would sideload" contains "$out" "dev-loader--combat-vitals.jar"
 	check "would turn Hub copy off" contains "$out" "Main-1.properties"
 	check "would launch" contains "$out" "--developer-mode"
+	check "dry-run omits --debug by default" lacks "$out" "--debug"
+	check "dry-run prints client log" contains "$out" "Client log: $DEV_LOADER_PERF_DIR/client-"
+	check "dry-run prints redirect step" contains "$out" "redirect client stdout/stderr"
+	check "dry-run prints prune step" contains "$out" "prune $DEV_LOADER_PERF_DIR"
 	check "printed the report" contains "$out" "PR #7"
 	check "nothing ran gradle" [ ! -s "$FAKE_STATE/gradle.log" ]
 	check "no clipboard" [ ! -e "$FAKE_STATE/clipboard" ]
@@ -587,7 +592,9 @@ test_no_perf_flag_disables_jfr() {
 	log=$(cat "$FAKE_STATE/gradle.log")
 	check "no init script passed" lacks "$log" "--init-script"
 	check "no jfr file passed" lacks "$log" "devLoaderJfrFile"
-	check "no perf dir created" [ ! -e "$DEV_LOADER_PERF_DIR" ]
+	check "no jfr file created" fails sh -c "ls '$DEV_LOADER_PERF_DIR'/session-*.jfr >/dev/null 2>&1"
+	check "client log still printed" contains "$out" "Client log: $DEV_LOADER_PERF_DIR/client-"
+	check "client log file created" sh -c "ls '$DEV_LOADER_PERF_DIR'/client-*.log >/dev/null 2>&1"
 	check "no perf summary printed" lacks "$out" "Dev Loader Perf Summary"
 }
 
@@ -627,6 +634,90 @@ test_missing_jfr_warns_and_still_launches() {
 	check "warns jfr unavailable" contains "$out" "Java Flight Recorder (jfr) is not available"
 	check "still launches client" contains "$log" "group-ironman-plugin run --args"
 	check "omits init script when jfr missing" lacks "$log" "--init-script"
+}
+
+test_debug_flag_off_by_default_and_enabled_by_flag() {
+	two_plugins
+	local log out
+	printf '\n' | loader --plugins group-ironman --fast >/dev/null
+	log=$(cat "$FAKE_STATE/gradle.log")
+	check "default keeps --developer-mode" contains "$log" "--args=--developer-mode --sessionfile dev-loader/session"
+	check "default has no --debug" lacks "$log" "--debug"
+
+	: > "$FAKE_STATE/gradle.log"
+	printf '\n' | loader --plugins group-ironman --fast --debug >/dev/null
+	log=$(cat "$FAKE_STATE/gradle.log")
+	check "--debug flag passes --debug" contains "$log" "--args=--developer-mode --debug --sessionfile dev-loader/session"
+
+	out=$(loader --dry-run --plugins group-ironman --debug </dev/null)
+	check "dry-run --debug shows --debug" contains "$out" "--developer-mode --debug"
+}
+
+test_client_log_matches_session_and_hides_flood() {
+	two_plugins
+	local fixture="$HERE/fixtures/sample-session.jfr"
+	printf '%s\n' \
+		'echo "CLIENT_STDOUT_DEBUG_FLOOD_LINE"' \
+		'echo "CLIENT_STDERR_DEBUG_FLOOD_LINE" >&2' \
+		'jfr_out=$(grep -oE -- "-PdevLoaderJfrFile=[^ ]+" "$FAKE_STATE/gradle.log" | tail -n 1 | cut -d= -f2-)' \
+		"cp '$fixture' \"\$jfr_out\"" > "$FAKE_STATE/on-run"
+	local out log jfr_path log_path jfr_stamp log_stamp log_body
+	out=$(printf '\n' | loader --plugins group-ironman --fast)
+	log=$(cat "$FAKE_STATE/gradle.log")
+	jfr_path=$(printf '%s\n' "$log" | grep -oE -- '-PdevLoaderJfrFile=[^ ]+' | tail -n 1 | cut -d= -f2-)
+	log_path=$(printf '%s\n' "$out" | sed -n 's/^Client log: //p' | head -n 1)
+	jfr_stamp=${jfr_path##*/session-}
+	jfr_stamp=${jfr_stamp%.jfr}
+	log_stamp=${log_path##*/client-}
+	log_stamp=${log_stamp%.log}
+
+	check "printed Client log line" [ -n "$log_path" ]
+	check "client log file exists" [ -f "$log_path" ]
+	check "log stamp matches jfr stamp" [ -n "$jfr_stamp" ] && [ "$log_stamp" = "$jfr_stamp" ]
+	check "terminal hides client stdout" lacks "$out" "CLIENT_STDOUT_DEBUG_FLOOD_LINE"
+	check "terminal hides client stderr" lacks "$out" "CLIENT_STDERR_DEBUG_FLOOD_LINE"
+	check "terminal still shows perf summary" contains "$out" "=== Dev Loader Perf Summary ==="
+	log_body=$(cat "$log_path")
+	check "client log captured stdout" contains "$log_body" "CLIENT_STDOUT_DEBUG_FLOOD_LINE"
+	check "client log captured stderr" contains "$log_body" "CLIENT_STDERR_DEBUG_FLOOD_LINE"
+}
+
+test_perf_prunes_jfr_and_client_logs_to_newest_10() {
+	two_plugins
+	local fixture="$HERE/fixtures/sample-session.jfr"
+	mkdir -p "$DEV_LOADER_PERF_DIR"
+	local i
+	for i in 01 02 03 04 05 06 07 08 09 10 11 12 13; do
+		printf 'jfr-%s\n' "$i" > "$DEV_LOADER_PERF_DIR/session-20261201-0000${i}.jfr"
+		printf 'log-%s\n' "$i" > "$DEV_LOADER_PERF_DIR/client-20261201-0000${i}.log"
+		touch -t "2026120100${i}.00" "$DEV_LOADER_PERF_DIR/session-20261201-0000${i}.jfr"
+		touch -t "2026120100${i}.00" "$DEV_LOADER_PERF_DIR/client-20261201-0000${i}.log"
+	done
+	printf 'keep me\n' > "$DEV_LOADER_PERF_DIR/notes.txt"
+
+	# --dry-run must not delete any existing files.
+	loader --dry-run --plugins group-ironman --fast >/dev/null </dev/null
+	check "dry-run keeps all 13 jfr" [ "$(find "$DEV_LOADER_PERF_DIR" -maxdepth 1 -name 'session-*.jfr' | wc -l | tr -d ' ')" = 13 ]
+	check "dry-run keeps all 13 logs" [ "$(find "$DEV_LOADER_PERF_DIR" -maxdepth 1 -name 'client-*.log' | wc -l | tr -d ' ')" = 13 ]
+
+	# Real run that writes both a new session .jfr and client .log keeps newest 10 of each.
+	printf '%s\n' \
+		'jfr_out=$(grep -oE -- "-PdevLoaderJfrFile=[^ ]+" "$FAKE_STATE/gradle.log" | tail -n 1 | cut -d= -f2-)' \
+		"cp '$fixture' \"\$jfr_out\"" > "$FAKE_STATE/on-run"
+	printf '\n' | loader --plugins group-ironman --fast >/dev/null
+
+	check "kept newest 10 jfr files" [ "$(find "$DEV_LOADER_PERF_DIR" -maxdepth 1 -name 'session-*.jfr' | wc -l | tr -d ' ')" = 10 ]
+	check "oldest jfr deleted (01)" [ ! -e "$DEV_LOADER_PERF_DIR/session-20261201-000001.jfr" ]
+	check "oldest jfr deleted (04)" [ ! -e "$DEV_LOADER_PERF_DIR/session-20261201-000004.jfr" ]
+	check "newer jfr kept (05)" [ -e "$DEV_LOADER_PERF_DIR/session-20261201-000005.jfr" ]
+	check "newest old jfr kept (13)" [ -e "$DEV_LOADER_PERF_DIR/session-20261201-000013.jfr" ]
+
+	check "kept newest 10 client logs" [ "$(find "$DEV_LOADER_PERF_DIR" -maxdepth 1 -name 'client-*.log' | wc -l | tr -d ' ')" = 10 ]
+	check "oldest log deleted (01)" [ ! -e "$DEV_LOADER_PERF_DIR/client-20261201-000001.log" ]
+	check "oldest log deleted (04)" [ ! -e "$DEV_LOADER_PERF_DIR/client-20261201-000004.log" ]
+	check "newer log kept (05)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000005.log" ]
+	check "newest old log kept (13)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000013.log" ]
+	check "unrelated file untouched" [ -f "$DEV_LOADER_PERF_DIR/notes.txt" ]
 }
 
 # ---------------------------------------------------------------------- run

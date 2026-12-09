@@ -12,6 +12,7 @@
 #   scripts/dev-loader.sh --install-only   build and copy the jars as <slug>.jar, no client
 #   scripts/dev-loader.sh --restore        undo a session that died mid-way
 #   scripts/dev-loader.sh --no-publish-share   skip copying the jars to the Windows share
+#   scripts/dev-loader.sh --debug          pass --debug to RuneLite (off by default to avoid log flood)
 #   scripts/dev-loader.sh --no-perf        disable Java Flight Recorder perf monitoring
 #   scripts/dev-loader.sh --perf-live      log per-plugin CPU share once a minute while running
 #   scripts/dev-loader.sh --perf-summary [FILE]  summarize the latest (or given) .perf/*.jfr recording
@@ -76,6 +77,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SHARE_ROOT="${DEV_LOADER_SHARE_DIR:-/Users/Shared/RuneLite}"
 PUBLISH_SCRIPT="${DEV_LOADER_PUBLISH:-$SCRIPT_DIR/publish-runelite-share.sh}"
 PERF_DIR="${DEV_LOADER_PERF_DIR:-$REPO_ROOT/.perf}"
+PERF_KEEP="${DEV_LOADER_PERF_KEEP:-10}"
 PERF_SUMMARY_SCRIPT="${DEV_LOADER_PERF_SUMMARY:-$SCRIPT_DIR/perf-summary.sh}"
 JFR_INIT_SCRIPT="${DEV_LOADER_JFR_INIT:-$SCRIPT_DIR/perf/jfr-init.gradle}"
 JFR_LIVE_JAVA="$SCRIPT_DIR/perf/JfrLive.java"
@@ -93,11 +95,14 @@ PLUGIN_ARG=""
 KEEP_SESSION=0
 INSTALL_ONLY=0
 PUBLISH_SHARE=1
+CLIENT_DEBUG=0
 PERF=1
 PERF_LIVE=0
 PERF_SUMMARY_MODE=0
 PERF_SUMMARY_FILE=""
 PERF_JAVA=""
+SESSION_STAMP=""
+CLIENT_LOG=""
 PERF_FILE=""
 PERF_REPO_DIR=""
 PERF_LIVE_PID=""
@@ -132,7 +137,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,18s/^# \{0,1\}//p' "$0"
+	sed -n '3,19s/^# \{0,1\}//p' "$0"
 }
 
 parse_args() {
@@ -151,6 +156,7 @@ parse_args() {
 		--install-only) INSTALL_ONLY=1 ;;
 		--publish-share) PUBLISH_SHARE=1 ;;
 		--no-publish-share) PUBLISH_SHARE=0 ;;
+		--debug) CLIENT_DEBUG=1 ;;
 		--perf) PERF=1 ;;
 		--no-perf) PERF=0 PERF_LIVE=0 ;;
 		--perf-live) PERF=1 PERF_LIVE=1 ;;
@@ -825,6 +831,47 @@ java_major_version() {
 	esac
 }
 
+prune_perf_files() { # prune_perf_files <prefix> <suffix> [keep]: keep newest N matching files
+	local prefix=$1 suffix=$2 keep=${3:-$PERF_KEEP}
+	local f mtime total=0 kept=0 path
+	is_dry && return 0
+	[ -d "$PERF_DIR" ] || return 0
+	for f in "$PERF_DIR/${prefix}"*"${suffix}"; do
+		[ -f "$f" ] || continue
+		total=$((total + 1))
+	done
+	[ "$total" -gt "$keep" ] || return 0
+	while IFS="$TAB" read -r _ path; do
+		kept=$((kept + 1))
+		if [ "$kept" -gt "$keep" ]; then
+			rm -f "$path"
+		fi
+	done < <(
+		for f in "$PERF_DIR/${prefix}"*"${suffix}"; do
+			[ -f "$f" ] || continue
+			mtime=$(stat -f '%m' "$f" 2>/dev/null || stat -c '%Y' "$f" 2>/dev/null || printf '0')
+			printf '%s\t%s\n' "$mtime" "$f"
+		done | LC_ALL=C sort -t "$TAB" -k1,1nr -k2,2r
+	)
+}
+
+prepare_client_log() {
+	[ -n "$SESSION_STAMP" ] || SESSION_STAMP=$(date +%Y%m%d-%H%M%S)
+	CLIENT_LOG="$PERF_DIR/client-$SESSION_STAMP.log"
+	is_dry && return 0
+	mkdir -p "$PERF_DIR" || {
+		warn "could not create perf directory $PERF_DIR; client output will stay on this terminal."
+		CLIENT_LOG=""
+		return 0
+	}
+	: > "$CLIENT_LOG" || {
+		warn "could not open client log $CLIENT_LOG; client output will stay on this terminal."
+		CLIENT_LOG=""
+		return 0
+	}
+	prune_perf_files "client-" ".log"
+}
+
 prepare_perf() {
 	[ "$PERF" = 1 ] || return 0
 	PERF_JAVA=$(find_java_bin) || {
@@ -843,13 +890,15 @@ prepare_perf() {
 		return 0
 	fi
 
-	PERF_FILE="$PERF_DIR/session-$(date +%Y%m%d-%H%M%S).jfr"
+	[ -n "$SESSION_STAMP" ] || SESSION_STAMP=$(date +%Y%m%d-%H%M%S)
+	PERF_FILE="$PERF_DIR/session-$SESSION_STAMP.jfr"
 	if ! is_dry; then
 		mkdir -p "$PERF_DIR" || {
 			warn "could not create perf directory $PERF_DIR; starting without perf monitoring."
 			PERF=0 PERF_LIVE=0 PERF_FILE=""
 			return 0
 		}
+		prune_perf_files "session-" ".jfr"
 	fi
 
 	if [ "$PERF_LIVE" = 1 ]; then
@@ -908,9 +957,10 @@ finish_perf() {
 		return 0
 	fi
 	if [ ! -s "$PERF_FILE" ]; then
-		say "Perf: no JFR recording written at $PERF_FILE"
+		say "Perf: no JFR recording written at $PERF_FILE${CLIENT_LOG:+ (check $CLIENT_LOG)}"
 		return 0
 	fi
+	prune_perf_files "session-" ".jfr"
 	if [ ! -x "$PERF_SUMMARY_SCRIPT" ]; then
 		warn "perf summary script missing or not executable ($PERF_SUMMARY_SCRIPT); recording kept at $PERF_FILE"
 		return 0
@@ -930,8 +980,9 @@ cmd_perf_summary() {
 }
 
 launch() {
-	local args="--developer-mode --debug" others="" i=1 rc=0
+	local args="--developer-mode" others="" i=1 rc=0
 	local -a gradle_args=()
+	[ "$CLIENT_DEBUG" = 1 ] && args="$args --debug"
 	# Without a RuneLite account session the client cannot pull a synced
 	# profile from the cloud over the Hub change, or push that change up.
 	[ "$KEEP_SESSION" = 1 ] || args="$args --sessionfile $SESSION_REL"
@@ -939,6 +990,8 @@ launch() {
 		others="$others, ${P_NAME[$i]}"
 		i=$((i + 1))
 	done
+	SESSION_STAMP=$(date +%Y%m%d-%H%M%S)
+	prepare_client_log
 	prepare_perf
 	gradle_args=(run "--args=$args")
 	if [ "$PERF" = 1 ] && [ -n "$PERF_FILE" ]; then
@@ -950,12 +1003,26 @@ launch() {
 	elif is_dry; then
 		say "  [dry-run] perf monitoring: off"
 	fi
+	[ -n "$CLIENT_LOG" ] && say "Client log: $CLIENT_LOG"
 	[ -f "$RL_DIR/credentials.properties" ] ||
 		say "Note: no Jagex launcher credentials file. Log in with the client's Jagex account panel, or see the README."
 	say "Launching the dev client from ${P_NAME[0]}${others:+ with ${others#, } sideloaded}. Close it to put everything back."
 	act "forget any earlier dev session" rm -f "$STATE_DIR/session"
 	start_perf_live
-	act "start the dev client" run_gradle "${P_SRC[0]}" "${gradle_args[@]}" || rc=$?
+	if is_dry; then
+		if [ "$PERF" = 1 ]; then
+			say "  [dry-run] prune $PERF_DIR (keep newest $PERF_KEEP session-*.jfr and client-*.log)"
+		else
+			say "  [dry-run] prune $PERF_DIR (keep newest $PERF_KEEP client-*.log)"
+		fi
+		act "start the dev client" run_gradle "${P_SRC[0]}" "${gradle_args[@]}"
+		[ -n "$CLIENT_LOG" ] && say "  [dry-run] redirect client stdout/stderr to $CLIENT_LOG"
+	elif [ -n "$CLIENT_LOG" ]; then
+		run_gradle "${P_SRC[0]}" "${gradle_args[@]}" > "$CLIENT_LOG" 2>&1 || rc=$?
+		[ "$rc" -ne 0 ] && warn "dev client exited with status $rc (see $CLIENT_LOG)"
+	else
+		run_gradle "${P_SRC[0]}" "${gradle_args[@]}" || rc=$?
+	fi
 	finish_perf
 	return "$rc"
 }

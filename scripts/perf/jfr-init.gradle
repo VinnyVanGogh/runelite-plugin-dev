@@ -10,10 +10,20 @@ import org.gradle.api.tasks.JavaExec
 //   -PdevLoaderJfrRepo=<dir>        optional disk repository for --perf-live
 //   -PdevLoaderJfrMaxSize=<size>    optional max recording size (default 256m)
 
+def attachedRunTasks = new LinkedHashSet()
+String requestedJfrFile = null
+
 gradle.projectsEvaluated {
-	allprojects { proj ->
-		proj.tasks.matching { it.name == 'run' && it instanceof JavaExec }.configureEach { JavaExec runTask ->
-			def startProps = proj.gradle.startParameter.projectProperties
+	def startProps = gradle.startParameter.projectProperties
+	requestedJfrFile = startProps['devLoaderJfrFile']?.toString()
+	gradle.rootProject.allprojects { proj ->
+		if (!requestedJfrFile) {
+			def prop = proj.findProperty('devLoaderJfrFile')
+			if (prop) {
+				requestedJfrFile = prop.toString()
+			}
+		}
+		proj.tasks.withType(JavaExec).matching { it.name == 'run' }.configureEach { JavaExec runTask ->
 			def jfrFile = startProps['devLoaderJfrFile'] ?: proj.findProperty('devLoaderJfrFile')
 			if (!jfrFile) {
 				return
@@ -63,6 +73,48 @@ gradle.projectsEvaluated {
 			}
 
 			runTask.jvmArgs("-XX:StartFlightRecording=${startOpts.join(',')}".toString())
+			attachedRunTasks.add(runTask)
 		}
 	}
+}
+
+gradle.taskGraph.whenReady { taskGraph ->
+	if (!requestedJfrFile) {
+		return
+	}
+	boolean executedAttached = attachedRunTasks.any { taskGraph.hasTask(it) }
+	if (executedAttached) {
+		return
+	}
+	def nonJavaExecRuns = []
+	def unscheduledJavaExecRuns = []
+	def otherJavaExec = []
+	gradle.rootProject.allprojects { p ->
+		if (p.tasks.names.contains('run')) {
+			def t = p.tasks.findByName('run')
+			if (t instanceof JavaExec) {
+				unscheduledJavaExecRuns << t.path
+			} else if (t != null) {
+				nonJavaExecRuns << "${t.path} (${t.class.simpleName})"
+			}
+		}
+		p.tasks.withType(JavaExec).names.each { n ->
+			if (n != 'run') {
+				otherJavaExec << "${p.path == ':' ? '' : p.path}:${n}"
+			}
+		}
+	}
+	def detail
+	if (!unscheduledJavaExecRuns.isEmpty()) {
+		detail = "JavaExec 'run' task(s) ${unscheduledJavaExecRuns.join(', ')} did not run in this build"
+	} else if (!nonJavaExecRuns.isEmpty()) {
+		detail = "found 'run' task(s) ${nonJavaExecRuns.join(', ')}, none of which is a JavaExec task"
+	} else if (!otherJavaExec.isEmpty()) {
+		detail = "no JavaExec task named 'run' was found (other JavaExec tasks: ${otherJavaExec.join(', ')})"
+	} else {
+		detail = "no JavaExec task named 'run' was found in any project"
+	}
+	gradle.rootProject.logger.warn(
+		"WARNING [dev-loader jfr-init.gradle]: JFR recording flags were NOT attached to any executed 'run' task (${detail}); no recording will be written to ${requestedJfrFile}."
+	)
 }

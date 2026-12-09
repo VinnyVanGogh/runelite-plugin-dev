@@ -12,6 +12,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 SUMMARY="$ROOT/scripts/perf-summary.sh"
 LIVE_JAVA="$ROOT/scripts/perf/JfrLive.java"
+JFR_INIT="$ROOT/scripts/perf/jfr-init.gradle"
 FIXTURE="$HERE/fixtures/sample-session.jfr"
 WORKLOAD_DIR="$HERE/fixtures/workload"
 
@@ -136,6 +137,131 @@ test_live_stream_emits_per_plugin_cpu_line() {
 	check "dumped jfr on exit" [ -s "$jfr" ]
 	summary_out=$(bash "$SUMMARY" "$jfr" 2>&1)
 	check "exit jfr summarizes cleanly" contains "$summary_out" "com.vinnyvangogh.combatvitals"
+}
+
+test_jfr_init_gradle_warns_when_no_run_task_attached() {
+	local groovy_jar="" gbin link ghome
+	if ! command -v gradle >/dev/null 2>&1; then
+		printf '    (skipped: gradle not installed)\n'
+		return 0
+	fi
+	gbin=$(command -v gradle)
+	while [ -L "$gbin" ]; do
+		link=$(readlink "$gbin")
+		case "$link" in
+		/*) gbin=$link ;;
+		*) gbin="$(dirname "$gbin")/$link" ;;
+		esac
+	done
+	ghome=$(cd "$(dirname "$gbin")/.." && pwd)
+	for groovy_jar in "$ghome"/libexec/lib/groovy-[0-9]*.jar "$ghome"/lib/groovy-[0-9]*.jar; do
+		[ -f "$groovy_jar" ] && break
+		groovy_jar=""
+	done
+	if [ -z "$groovy_jar" ]; then
+		fail "groovy jar not found under gradle install ($ghome)"
+		return 0
+	fi
+	local stub_dir="$T/gradle-stubs" out
+	mkdir -p "$stub_dir/org/gradle/api/tasks"
+	cat > "$stub_dir/org/gradle/api/JavaVersion.java" <<'JAVA'
+package org.gradle.api;
+public class JavaVersion {
+	public static JavaVersion current() { return new JavaVersion(); }
+	public String getMajorVersion() { return "21"; }
+}
+JAVA
+	cat > "$stub_dir/org/gradle/api/tasks/JavaExec.java" <<'JAVA'
+package org.gradle.api.tasks;
+import java.util.*;
+public class JavaExec {
+	public String name;
+	public String path;
+	public List<String> args = new ArrayList<>();
+	public JavaExec(String name) { this.name = name; this.path = ":" + name; }
+	public void jvmArgs(Object... a) { for (Object o : a) args.add(String.valueOf(o)); }
+}
+JAVA
+	javac -d "$stub_dir" \
+		"$stub_dir/org/gradle/api/JavaVersion.java" \
+		"$stub_dir/org/gradle/api/tasks/JavaExec.java" || { fail "javac gradle stubs"; return; }
+
+	cat > "$T/run-init-test.groovy" <<'GROOVY'
+import org.gradle.api.tasks.JavaExec
+
+class PlainTask {
+	String name
+	String path
+	PlainTask(String name) { this.name = name; this.path = ":" + name }
+}
+
+class FakeTaskCollection {
+	List tasks
+	FakeTaskCollection(List tasks) { this.tasks = tasks }
+	Set getNames() { tasks.collect { it.name } as Set }
+	FakeTaskCollection withType(Class c) { new FakeTaskCollection(tasks.findAll { c.isInstance(it) }) }
+	FakeTaskCollection matching(Closure pred) { new FakeTaskCollection(tasks.findAll(pred)) }
+	void configureEach(Closure action) { tasks.each(action) }
+	def findByName(String n) { tasks.find { it.name == n } }
+}
+
+def runCase = { String label, List allTasks, List executedTasks, Map props ->
+	def warnings = []
+	def proj = [
+		path: ':',
+		tasks: new FakeTaskCollection(allTasks),
+		findProperty: { k -> props[k] },
+		logger: [warn: { msg -> warnings << msg.toString() }],
+	]
+	proj.allprojects = { Closure c -> c.call(proj) }
+	def evalHooks = []
+	def graphHooks = []
+	def gradleObj = [
+		startParameter: [projectProperties: props],
+		rootProject: proj,
+		projectsEvaluated: { Closure c -> evalHooks << c },
+		taskGraph: [whenReady: { Closure c -> graphHooks << c }],
+	]
+	def binding = new Binding([gradle: gradleObj])
+	def shell = new GroovyShell(this.class.classLoader, binding)
+	shell.evaluate(new File(args[0]))
+	evalHooks.each { it.call(gradleObj) }
+	def tg = [hasTask: { t -> executedTasks.contains(t) }]
+	graphHooks.each { it.call(tg) }
+	println "CASE:${label}:WARNINGS=${warnings.join(' | ')}"
+	allTasks.findAll { it instanceof JavaExec }.each { JavaExec je ->
+		println "CASE:${label}:JVMARGS:${je.name}=${je.args.join(' ')}"
+	}
+}
+
+def plainRun = new PlainTask('run')
+runCase('non-javaexec', [plainRun], [plainRun], [devLoaderJfrFile: '/tmp/a.jfr'])
+
+def runClient = new JavaExec('runClient')
+runCase('other-javaexec', [runClient], [runClient], [devLoaderJfrFile: '/tmp/b.jfr'])
+
+def javaRun = new JavaExec('run')
+runCase('ok-javaexec', [javaRun], [javaRun], [devLoaderJfrFile: '/tmp/c.jfr'])
+
+def unscheduledRun = new JavaExec('run')
+def buildTask = new PlainTask('build')
+runCase('unscheduled-javaexec', [unscheduledRun, buildTask], [buildTask], [devLoaderJfrFile: '/tmp/d.jfr'])
+
+def noPropRun = new PlainTask('run')
+runCase('no-prop', [noPropRun], [noPropRun], [:])
+GROOVY
+
+	out=$(java -cp "$stub_dir:$groovy_jar" groovy.ui.GroovyMain "$T/run-init-test.groovy" "$JFR_INIT" 2>&1)
+	check "non-JavaExec run warns" contains "$out" "CASE:non-javaexec:WARNINGS=WARNING [dev-loader jfr-init.gradle]: JFR recording flags were NOT attached"
+	check "mentions non-JavaExec run task" contains "$out" "none of which is a JavaExec task"
+	check "missing run task warns" contains "$out" "CASE:other-javaexec:WARNINGS=WARNING [dev-loader jfr-init.gradle]: JFR recording flags were NOT attached"
+	check "names other JavaExec task" contains "$out" ":runClient"
+	check "JavaExec run attaches JFR flags" contains "$out" "CASE:ok-javaexec:JVMARGS:run=-XX:FlightRecorderOptions=stackdepth=128 -XX:StartFlightRecording="
+	check "JavaExec run emits no warning" contains "$out" "CASE:ok-javaexec:WARNINGS="
+	check "JavaExec run warning is empty" lacks "$out" "CASE:ok-javaexec:WARNINGS=WARNING"
+	check "unscheduled JavaExec run warns" contains "$out" "CASE:unscheduled-javaexec:WARNINGS=WARNING [dev-loader jfr-init.gradle]: JFR recording flags were NOT attached"
+	check "unscheduled message names :run" contains "$out" "JavaExec 'run' task(s) :run did not run in this build"
+	check "no-prop emits no warning" lacks "$out" "CASE:no-prop:WARNINGS=WARNING"
 }
 
 TESTS=${ONLY:-$(declare -F | awk '{print $3}' | grep '^test_')}
