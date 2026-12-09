@@ -107,7 +107,35 @@ scripts/dev-loader.sh --keep-session    # see "RuneLite account" below
 scripts/dev-loader.sh --install-only --plugins combat-vitals,questpath
                                         # refresh the jars that stay in sideloaded-plugins, no client
 scripts/dev-loader.sh --no-publish-share   # don't copy the jars to the Windows share
+scripts/dev-loader.sh --debug              # pass --debug to RuneLite (off by default to avoid log flood)
+scripts/dev-loader.sh --no-perf            # disable Java Flight Recorder perf monitoring
+scripts/dev-loader.sh --perf-live          # also log per-plugin CPU share once a minute
+scripts/dev-loader.sh --perf-summary       # summarize the newest .perf/*.jfr recording
+scripts/perf-summary.sh [path/to/file.jfr] # standalone summary command
 ```
+
+**Performance monitoring (Java Flight Recorder).** On by default: the loader
+passes `scripts/perf/jfr-init.gradle` to the host plugin's `./gradlew run` so
+the client JVM starts with `-XX:StartFlightRecording` (`settings=profile`,
+`disk=true`, `dumponexit=true`, `maxsize=256m`) writing to `.perf/session-*.jfr`
+(gitignored) with no changes to any plugin repo. On client exit — or anytime
+with `scripts/dev-loader.sh --perf-summary` / `scripts/perf-summary.sh` —
+`scripts/perf/JfrSummary.java` reads the recording via `jdk.jfr` and reports,
+per `com.vinnyvangogh.<plugin>` package plus `other` (RuneLite, Hub plugins,
+game client): CPU sample share, allocation rate, top 5 hot methods, Client
+thread time estimate, GC pauses, and Swing EDT stalls over 100 ms with the
+top stack frames, reusing the budgets in `template/perf/docs/PERFORMANCE.md`.
+Pass `--perf-live` for a one-line per-minute live CPU share readout (JDK 14+),
+or `--no-perf` to turn JFR off. If `jfr` is unavailable with the installed JDK,
+the loader warns and starts the client without perf monitoring. Old recordings
+are pruned automatically to keep only the newest 10 `session-*.jfr` files.
+
+**Client logging (no terminal flood).** By default the dev client starts with
+`--developer-mode` and *without* `--debug` (pass `--debug` to turn RuneLite
+debug logging back on). Client stdout and stderr are redirected to
+`.perf/client-<session>.log` (matching the `.jfr` session timestamp, gitignored,
+and pruned to the newest 10 logs) so the terminal only shows the loader's own
+lines, `Client log: <path>`, and the perf summary on exit.
 
 **Windows share.** When `/Users/Shared/RuneLite` exists, every run (and
 `--install-only`) also calls `scripts/publish-runelite-share.sh`, which copies
@@ -210,14 +238,15 @@ Checked against `runelite-parent-1.13.6`, `runelite-client/src/main/java/net/run
 | `--sessionfile`; a relative path resolves under `~/.runelite` | `RuneLite.java:190-193`, `:392-408` |
 
 Not verified: whether Gradle's `run --args` replaces or appends to the args in
-`build.gradle`. The loader passes the full set (`--developer-mode --debug
---sessionfile ...`), which is correct either way. Nothing here has been run
-against a live client yet: see the test plan in the PR.
+`build.gradle`. The loader passes the full set (`--developer-mode --sessionfile
+...`, plus `--debug` when requested), which is correct either way. Nothing here
+has been run against a live client yet: see the test plan in the PR.
 
 ### Tests
 
 ```sh
 bash tests/dev-loader.test.sh            # ONLY=test_name to run one, TRACE=file for bash -x
+bash tests/perf-summary.test.sh          # JFR summary + live streaming tests
 ```
 
 Temp HOME, fake plugin repos with a bare `origin`, and fakes for `gradlew`,
