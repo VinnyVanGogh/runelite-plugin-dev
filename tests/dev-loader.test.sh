@@ -41,11 +41,13 @@ setup() {
 	export DEV_LOADER_PUBLISH="$HERE/../scripts/publish-runelite-share.sh"
 	export DEV_LOADER_PERF_DIR="$T/.perf"
 	export DEV_LOADER_PERF_SUMMARY="$HERE/../scripts/perf-summary.sh"
+	export DEV_LOADER_DEVKIT_DIR="$T/devkit"
 	export GIT_CONFIG_NOSYSTEM=1
 	export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 	export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 	RL="$HOME/.runelite"
-	mkdir -p "$RL/profiles2" "$RL/sideloaded-plugins" "$DEV_LOADER_PLUGIN_DIR" "$FAKE_STATE" "$T/origin"
+	mkdir -p "$RL/profiles2" "$RL/sideloaded-plugins" "$DEV_LOADER_PLUGIN_DIR" "$DEV_LOADER_DEVKIT_DIR" "$FAKE_STATE" "$T/origin"
+	printf 'plugins { id "java" }\n' > "$DEV_LOADER_DEVKIT_DIR/build.gradle"
 	: > "$FAKE_STATE/gradle.log"
 	make_fakes
 }
@@ -90,6 +92,10 @@ fake_gradlew() {
 		jar) mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
 		run)
 			ls "$HOME/.runelite/sideloaded-plugins" > "$FAKE_STATE/sideloaded-during-run"
+			printf '%s\n' "${DEVKIT_SCENARIOS_DIR:-}" > "$FAKE_STATE/devkit-scenarios-env"
+			if [ -d "$HOME/.runelite/dev-loader/scenarios" ]; then
+				cp -R "$HOME/.runelite/dev-loader/scenarios" "$FAKE_STATE/scenarios-during-run"
+			fi
 			mkdir -p "$FAKE_STATE/profiles-during-run"
 			cp "$HOME/.runelite/profiles2/"*.properties "$FAKE_STATE/profiles-during-run/" 2>/dev/null
 			[ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run"
@@ -718,6 +724,84 @@ test_perf_prunes_jfr_and_client_logs_to_newest_10() {
 	check "newer log kept (05)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000005.log" ]
 	check "newest old log kept (13)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000013.log" ]
 	check "unrelated file untouched" [ -f "$DEV_LOADER_PERF_DIR/notes.txt" ]
+}
+
+add_scenario() { # add_scenario <plugin dir> <file> <json>
+	local work="$DEV_LOADER_PLUGIN_DIR/$1"
+	mkdir -p "$work/src/test/resources/scenarios"
+	printf '%s\n' "$3" > "$work/src/test/resources/scenarios/$2"
+	git -C "$work" add "src/test/resources/scenarios/$2"
+	git -C "$work" commit -q -m "add scenario $2"
+	git -C "$work" push -q origin main
+}
+
+test_devkit_loads_and_stages_scenarios_from_multiple_plugins() {
+	two_plugins
+	make_plugin bank-views-plugin bank-views "Bank Views"
+	add_scenario bank-views-plugin 01-bank.json '{"name":"Bank sort","steps":[{"kind":"widgetLoaded","group":12}]}'
+	add_scenario bank-views-plugin 02-search.json '{"name":"Bank search","steps":[{"kind":"chat","type":"GAMEMESSAGE","message":"GIM1"}]}'
+	add_scenario group-ironman-plugin 01-storage.json '{"name":"GIM storage","steps":[{"kind":"widgetLoaded","group":724}]}'
+	add_scenario combat-vitals-plugin 01-level.json '{"name":"Member 1 level","steps":[{"kind":"stat","skill":"PRAYER","level":70}]}'
+
+	printf '\n' | loader --plugins bank-views,group-ironman,combat-vitals --fast >/dev/null
+	local during staged manifest env_dir
+	during=$(cat "$FAKE_STATE/sideloaded-during-run")
+	staged="$FAKE_STATE/scenarios-during-run"
+	manifest=$(cat "$staged/plugins.tsv")
+	env_dir=$(cat "$FAKE_STATE/devkit-scenarios-env")
+
+	check "devkit jar sideloaded during run" contains "$during" "dev-loader--devkit.jar"
+	check "DEVKIT_SCENARIOS_DIR exported" [ "$env_dir" = "$RL/dev-loader/scenarios" ]
+	check "plugins.tsv tags Bank Views" contains "$manifest" "bank-views	Bank Views	"
+	check "plugins.tsv tags GIM Utilities" contains "$manifest" "group-ironman	GIM Utilities	"
+	check "plugins.tsv tags Combat Vitals" contains "$manifest" "combat-vitals	Combat Vitals	"
+	check "bank-views scenario 1 staged" [ -f "$staged/bank-views/01-bank.json" ]
+	check "bank-views scenario 2 staged" [ -f "$staged/bank-views/02-search.json" ]
+	check "gim scenario staged" [ -f "$staged/group-ironman/01-storage.json" ]
+	check "combat-vitals scenario staged" [ -f "$staged/combat-vitals/01-level.json" ]
+	check "devkit jar cleaned up on exit" [ ! -e "$RL/sideloaded-plugins/dev-loader--devkit.jar" ]
+	check "staged scenarios cleaned up on exit" [ ! -e "$RL/dev-loader/scenarios" ]
+}
+
+test_devkit_no_devkit_flag_and_hub_install_exclude_devkit() {
+	two_plugins
+	add_scenario group-ironman-plugin 01-storage.json '{"name":"GIM storage","steps":[{"kind":"widgetLoaded","group":724}]}'
+
+	printf '\n' | loader --plugins combat-vitals,group-ironman --fast --no-devkit >/dev/null
+	check "--no-devkit omits devkit jar" lacks "$(cat "$FAKE_STATE/sideloaded-during-run")" "dev-loader--devkit.jar"
+	check "--no-devkit skips staging scenarios" [ ! -e "$FAKE_STATE/scenarios-during-run" ]
+	check "--no-devkit skips building devkit" fails grep -q "$DEV_LOADER_DEVKIT_DIR" "$FAKE_STATE/gradle.log"
+
+	mkdir -p "$DEV_LOADER_SHARE_DIR"
+	loader --install-only --plugins combat-vitals --fast </dev/null >/dev/null
+	check "install-only does not install devkit" [ ! -e "$RL/sideloaded-plugins/devkit.jar" ]
+	check "share publish excludes devkit" [ ! -e "$DEV_LOADER_SHARE_DIR/plugins/devkit.jar" ]
+}
+
+test_devkit_crash_recovery_and_dry_run() {
+	two_plugins
+	make_plugin bank-views-plugin bank-views "Bank Views"
+	add_scenario bank-views-plugin 01-bank.json '{"name":"Bank sort","steps":[{"kind":"widgetLoaded","group":12}]}'
+	add_scenario group-ironman-plugin 01-storage.json '{"name":"GIM storage","steps":[{"kind":"widgetLoaded","group":724}]}'
+
+	check "repo ships devkit/build.gradle" [ -f "$HERE/../devkit/build.gradle" ]
+
+	local dry_out
+	dry_out=$(loader --dry-run --plugins bank-views,group-ironman </dev/null)
+	check "dry-run mentions devkit jar" contains "$dry_out" "dev-loader--devkit.jar"
+	check "dry-run mentions bank-views scenarios" contains "$dry_out" "stage 1 scenario(s) for Bank Views"
+	check "dry-run mentions gim scenarios" contains "$dry_out" "stage 1 scenario(s) for GIM Utilities"
+	check "dry-run creates no staged dir" [ ! -e "$RL/dev-loader/scenarios" ]
+
+	printf '%s\n' 'kill -9 "$(cat "$HOME/.runelite/dev-loader/pid")"' > "$FAKE_STATE/on-run"
+	printf '\n' | loader --plugins bank-views,group-ironman --fast >/dev/null
+	rm -f "$FAKE_STATE/on-run"
+	check "crash left devkit jar" [ -e "$RL/sideloaded-plugins/dev-loader--devkit.jar" ]
+	check "crash left staged scenarios" [ -d "$RL/dev-loader/scenarios" ]
+
+	loader --restore </dev/null >/dev/null
+	check "restore removes devkit jar" [ ! -e "$RL/sideloaded-plugins/dev-loader--devkit.jar" ]
+	check "restore removes staged scenarios" [ ! -e "$RL/dev-loader/scenarios" ]
 }
 
 # ---------------------------------------------------------------------- run

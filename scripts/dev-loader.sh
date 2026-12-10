@@ -14,6 +14,7 @@
 #   scripts/dev-loader.sh --no-publish-share   skip copying the jars to the Windows share
 #   scripts/dev-loader.sh --debug          pass --debug to RuneLite (off by default to avoid log flood)
 #   scripts/dev-loader.sh --no-perf        disable Java Flight Recorder perf monitoring
+#   scripts/dev-loader.sh --no-devkit      skip building/loading the dev-only Dev Kit plugin
 #   scripts/dev-loader.sh --perf-live      log per-plugin CPU share once a minute while running
 #   scripts/dev-loader.sh --perf-summary [FILE]  summarize the latest (or given) .perf/*.jfr recording
 #   scripts/dev-loader.sh --merge-all      test, rebase and squash-merge every open PR, no AI
@@ -99,6 +100,8 @@ PERF_SUMMARY_SCRIPT="${DEV_LOADER_PERF_SUMMARY:-$SCRIPT_DIR/perf-summary.sh}"
 JFR_INIT_SCRIPT="${DEV_LOADER_JFR_INIT:-$SCRIPT_DIR/perf/jfr-init.gradle}"
 JFR_LIVE_JAVA="$SCRIPT_DIR/perf/JfrLive.java"
 PERF_LIVE_INTERVAL="${DEV_LOADER_PERF_LIVE_INTERVAL:-60}"
+DEVKIT_DIR="${DEV_LOADER_DEVKIT_DIR:-$REPO_ROOT/devkit}"
+SCENARIOS_STAGE_DIR="$STATE_DIR/scenarios"
 ASK="Give me status and what each one does, and plan what to do with them."
 TAB=$'\t'
 
@@ -114,6 +117,8 @@ INSTALL_ONLY=0
 PUBLISH_SHARE=1
 CLIENT_DEBUG=0
 PERF=1
+DEVKIT_ENABLED=1
+DEVKIT_WARNED=0
 PERF_LIVE=0
 PERF_SUMMARY_MODE=0
 PERF_SUMMARY_FILE=""
@@ -155,7 +160,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,19s/^# \{0,1\}//p' "$0"
+	sed -n '3,20s/^# \{0,1\}//p' "$0"
 }
 
 parse_args() {
@@ -177,6 +182,8 @@ parse_args() {
 		--debug) CLIENT_DEBUG=1 ;;
 		--perf) PERF=1 ;;
 		--no-perf) PERF=0 PERF_LIVE=0 ;;
+		--devkit) DEVKIT_ENABLED=1 ;;
+		--no-devkit) DEVKIT_ENABLED=0 ;;
 		--perf-live) PERF=1 PERF_LIVE=1 ;;
 		--perf-summary)
 			PERF_SUMMARY_MODE=1
@@ -349,12 +356,15 @@ restore_all() {
 	remove_loader_jars
 	restore_jars
 	remove_worktrees
+	if [ -d "$SCENARIOS_STAGE_DIR" ]; then
+		act "clear staged scenarios" rm -rf "$SCENARIOS_STAGE_DIR"
+	fi
 	act "forget the dev session file" rm -f "$STATE_DIR/session"
 	[ -n "$WT_ROOT" ] && [ -d "$WT_ROOT" ] && rmdir "$WT_ROOT" 2>/dev/null
 	return 0
 }
 
-has_leftovers() { [ -s "$HUB_STATE" ] || [ -s "$MANIFEST" ] || [ -s "$WT_STATE" ] || [ -s "$JAR_STATE" ]; }
+has_leftovers() { [ -s "$HUB_STATE" ] || [ -s "$MANIFEST" ] || [ -s "$WT_STATE" ] || [ -s "$JAR_STATE" ] || [ -d "$SCENARIOS_STAGE_DIR" ]; }
 
 cmd_restore() {
 	refuse_if_running
@@ -1093,6 +1103,81 @@ stash_jars() { # earlier jars of a picked plugin would load twice: move them to 
 	done
 }
 
+# -------------------------------------------------------- Dev Kit host plugin
+
+devkit_available() {
+	[ "$DEVKIT_ENABLED" = 1 ] || return 1
+	if [ ! -f "$DEVKIT_DIR/build.gradle" ]; then
+		if [ "$DEVKIT_WARNED" = 0 ]; then
+			warn "Dev Kit missing ($DEVKIT_DIR/build.gradle); launching without Dev Kit."
+			DEVKIT_WARNED=1
+		fi
+		return 1
+	fi
+	return 0
+}
+
+build_devkit() {
+	devkit_available || return 0
+	local -a tasks=()
+	[ "$FAST" = 1 ] || tasks+=(test)
+	tasks+=(jar)
+	say "Building Dev Kit (${tasks[*]})"
+	act "build Dev Kit" run_gradle "$DEVKIT_DIR" "${tasks[@]}" || die "Dev Kit: build failed"
+}
+
+sideload_devkit() {
+	devkit_available || return 0
+	local name="${JAR_PREFIX}devkit.jar" jar
+	if is_dry; then
+		say "  [dry-run] copy $DEVKIT_DIR/build/libs/<jar> to $SIDE_DIR/$name"
+		return 0
+	fi
+	jar=$(plugin_jar "$DEVKIT_DIR/build/libs") || die "Dev Kit: no jar in $DEVKIT_DIR/build/libs"
+	mkdir -p "$SIDE_DIR" "$STATE_DIR"
+	printf '%s\n' "$name" >> "$MANIFEST"
+	cp "$jar" "$SIDE_DIR/$name" || die "could not copy $jar"
+	say "Sideloaded Dev Kit as $name"
+}
+
+stage_plugin_scenarios() { # stage_plugin_scenarios <index>
+	local i=$1 slug=${P_SLUG[$1]} name=${P_NAME[$1]} src="${P_SRC[$1]}/src/test/resources/scenarios"
+	local f copied=0
+	if is_dry; then
+		[ -d "$src" ] || return 0
+		for f in "$src"/*.json; do
+			[ -f "$f" ] || continue
+			copied=$((copied + 1))
+		done
+		[ "$copied" -gt 0 ] && say "  [dry-run] stage $copied scenario(s) for $name ($slug) -> $SCENARIOS_STAGE_DIR/$slug"
+		return 0
+	fi
+	printf '%s\t%s\t%s\n' "$slug" "$name" "$src" >> "$SCENARIOS_STAGE_DIR/plugins.tsv"
+	[ -d "$src" ] || return 0
+	for f in "$src"/*.json; do
+		[ -f "$f" ] || continue
+		mkdir -p "$SCENARIOS_STAGE_DIR/$slug"
+		cp "$f" "$SCENARIOS_STAGE_DIR/$slug/" || die "could not stage scenario $f"
+		copied=$((copied + 1))
+	done
+	return 0
+}
+
+stage_scenarios() {
+	devkit_available || return 0
+	local i
+	if is_dry; then
+		say "  [dry-run] stage scenarios from ${#P_DIR[@]} loaded plugin(s) into $SCENARIOS_STAGE_DIR"
+		for i in "${!P_DIR[@]}"; do stage_plugin_scenarios "$i"; done
+		return 0
+	fi
+	rm -rf "$SCENARIOS_STAGE_DIR"
+	mkdir -p "$SCENARIOS_STAGE_DIR"
+	: > "$SCENARIOS_STAGE_DIR/plugins.tsv"
+	for i in "${!P_DIR[@]}"; do stage_plugin_scenarios "$i"; done
+	export DEVKIT_SCENARIOS_DIR="$SCENARIOS_STAGE_DIR"
+}
+
 # ---------------------------------------------------- JFR performance monitor
 
 find_java_bin() {
@@ -1378,9 +1463,12 @@ main() {
 	for i in "${!P_DIR[@]}"; do sync_plugin "$i"; done
 	warn_unmerged
 	for i in "${!P_DIR[@]}"; do build_plugin "$i"; done
+	build_devkit
 	remove_loader_jars
 	stash_jars
 	for i in "${!P_DIR[@]}"; do is_sideloaded "$i" && sideload_plugin "$i"; done
+	sideload_devkit
+	stage_scenarios
 	hub_off "$(IFS=,; printf '%s' "${P_SLUG[*]}")"
 	publish_share
 	launch

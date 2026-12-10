@@ -109,10 +109,13 @@ scripts/dev-loader.sh --install-only --plugins combat-vitals,questpath
 scripts/dev-loader.sh --no-publish-share   # don't copy the jars to the Windows share
 scripts/dev-loader.sh --debug              # pass --debug to RuneLite (off by default to avoid log flood)
 scripts/dev-loader.sh --no-perf            # disable Java Flight Recorder perf monitoring
+scripts/dev-loader.sh --no-devkit          # skip the dev-only Dev Kit Scenarios host plugin
 scripts/dev-loader.sh --perf-live          # also log per-plugin CPU share once a minute
 scripts/dev-loader.sh --perf-summary       # summarize the newest .perf/*.jfr recording
 scripts/perf-summary.sh [path/to/file.jfr] # standalone summary command
 ```
+
+**Dev Kit Scenarios host plugin (`devkit/`).** On by default during host runs (pass `--no-devkit` to skip): the loader builds `devkit/` (dev-only, `developerPlugin = true`, never shipped in a Plugin Hub build), sideloads it as `dev-loader--devkit.jar`, and stages every loaded plugin's `src/test/resources/scenarios/*.json` tagged by plugin into `~/.runelite/dev-loader/scenarios` (`DEVKIT_SCENARIOS_DIR`). The sidebar groups scenarios by plugin with a live filter box, full-width `Run` / `Step` / `Reset` / `Record` buttons, running-step highlight, pass/fail expected-vs-actual cards, an in-game overlay banner, private single-plugin `EventBus` delivery, and a default-ON dry-run log that blocks real webhook and Discord sends.
 
 **Performance monitoring (Java Flight Recorder).** On by default: the loader
 passes `scripts/perf/jfr-init.gradle` to the host plugin's `./gradlew run` so

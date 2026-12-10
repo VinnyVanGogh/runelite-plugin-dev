@@ -1,4 +1,6 @@
 .DS_Store
 __pycache__/
 .perf/
+devkit/build/
+devkit/.gradle/
 
