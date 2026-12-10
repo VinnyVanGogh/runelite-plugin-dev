@@ -3,9 +3,9 @@ package __PACKAGE__.scenarios;
 import java.util.function.Consumer;
 
 /**
- * Optional "Dry run" for a plugin's outputs, <b>off by default</b>: a webhook you configure gets real posts unless
- * you turn this on in the sidebar. While on, a wrapped output writes what it would have sent to the scenario log
- * instead of sending it.
+ * "Dry run" for a plugin's outputs, <b>on by default</b> (Board 2026-12-10): a scenario never posts to a real
+ * webhook unless you turn this off in the sidebar. While on, a wrapped output writes what it would have sent to the
+ * scenario log instead of sending it.
  *
  * <p>It only covers outputs the developer launcher routes through {@link #wrap}; it cannot reach into a plugin's
  * own fields. A plugin whose sender is injected (or a {@code Consumer} field the launcher can supply) opts in:
@@ -17,7 +17,7 @@ public final class DryRun
 {
 	private static final DryRun SHARED = new DryRun();
 
-	private volatile boolean enabled;
+	private volatile boolean enabled = true;
 	private volatile Consumer<String> log = line ->
 	{
 	};

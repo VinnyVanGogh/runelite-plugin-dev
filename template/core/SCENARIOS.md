@@ -18,10 +18,11 @@ handed to subscribers.
   overlay, a helper) are not on the private bus.
 - **All plugins**: the client's real bus, for cross-plugin tests.
 
-A plugin's own outputs (a webhook, a sound) stay **real**: a webhook you set gets
-real posts, so point it at a test channel first. The *Dry run outputs* checkbox
-(**off** by default) writes "would have sent" lines to the log instead, for
-outputs the launcher wires through `DryRun.shared().wrap(name, realSender)`.
+Outputs are **dry-run by default**: the *Dry run outputs* checkbox is **on**, so
+an output the launcher wires through `DryRun.shared().wrap(name, realSender)`
+(Discord/webhook post, chat message, notification) writes a "would have sent"
+line to the log instead of sending. Untick it and a webhook you set gets real
+posts, so point it at a test channel first. An output not wrapped is not covered.
 
 ## The sidebar
 

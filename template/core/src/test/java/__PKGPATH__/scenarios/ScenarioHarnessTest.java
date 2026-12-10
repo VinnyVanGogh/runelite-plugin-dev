@@ -105,7 +105,7 @@ public class ScenarioHarnessTest
 	}
 
 	@Test
-	public void dryRunIsOffByDefaultAndBlocksSendsWhenOn()
+	public void dryRunIsOnByDefaultAndBlocksSendsUntilTurnedOff()
 	{
 		DryRun dry = DryRun.shared();
 		List<String> sent = new ArrayList<>();
@@ -114,19 +114,19 @@ public class ScenarioHarnessTest
 		java.util.function.Consumer<String> webhook = dry.wrap("Discord webhook", sent::add);
 		try
 		{
-			assertTrue("dry run starts off", !dry.enabled());
-			webhook.accept("real post");
-			assertEquals(1, sent.size());
-
-			dry.enabled(true);
+			assertTrue("dry run starts on", dry.enabled());
 			webhook.accept("must not leave");
-			assertEquals("no real send while on", 1, sent.size());
+			assertEquals("no real send while on", 0, sent.size());
 			assertEquals(1, logged.size());
 			assertTrue(logged.get(0), logged.get(0).contains("Discord webhook") && logged.get(0).contains("must not leave"));
+
+			dry.enabled(false);
+			webhook.accept("real post");
+			assertEquals("a real post only once explicitly turned off", 1, sent.size());
 		}
 		finally
 		{
-			dry.enabled(false);
+			dry.enabled(true);
 		}
 	}
 

@@ -108,7 +108,7 @@ public class ScenariosPlugin extends Plugin
 		button = null;
 		privateBus.close();
 		privateBus = null;
-		DryRun.shared().enabled(false);
+		DryRun.shared().enabled(true);
 	}
 
 	/** The running instance of the plugin under test, found through the PluginManager (no reflection). */

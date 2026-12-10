@@ -31,8 +31,8 @@ import net.runelite.client.ui.PluginPanel;
 final class ScenarioPanel extends PluginPanel
 {
 	private static final String ALL = "All plugins";
-	private static final String WARNING = "Outputs are real: a webhook you set gets real posts, so point it at a "
-		+ "test channel first (or turn on Dry run, for outputs wired to it).";
+	private static final String WARNING = "Dry run is on: outputs wired to it (webhooks, chat, notifications) go to "
+		+ "the log. Turn it off and a webhook you set gets real posts, so point it at a test channel first.";
 
 	private final EventKinds kinds;
 	private final ScenarioStore store;
@@ -69,7 +69,8 @@ final class ScenarioPanel extends PluginPanel
 		target.addItem(ALL);
 		target.setToolTipText("This plugin only: a private event bus with just the plugin under test on it. "
 			+ "All plugins: the client's real bus, for cross-plugin tests.");
-		dryRun.setToolTipText("Off by default. On: outputs wired to DryRun write to the log instead of sending.");
+		dryRun.setSelected(DryRun.shared().enabled());
+		dryRun.setToolTipText("On by default. On: outputs wired to DryRun write to the log instead of sending.");
 		dryRun.addActionListener(e -> DryRun.shared().enabled(dryRun.isSelected()));
 		DryRun.shared().log(line -> SwingUtilities.invokeLater(() -> say(line)));
 		picker.addActionListener(e -> chosen());
