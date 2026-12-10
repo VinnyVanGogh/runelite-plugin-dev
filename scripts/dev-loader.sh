@@ -16,6 +16,7 @@
 #   scripts/dev-loader.sh --no-perf        disable Java Flight Recorder perf monitoring
 #   scripts/dev-loader.sh --perf-live      log per-plugin CPU share once a minute while running
 #   scripts/dev-loader.sh --perf-summary [FILE]  summarize the latest (or given) .perf/*.jfr recording
+#   scripts/dev-loader.sh --no-test-set    skip the test-session plugin overrides
 #   scripts/dev-loader.sh --merge-all      test, rebase and squash-merge every open PR, no AI
 #
 # --merge-all (also [m] at the unmerged-work prompt) works through every
@@ -50,7 +51,9 @@
 #      ~/.runelite/dev-loader/backups/ for the session and put back on exit.
 #   5. Takes each picked plugin out of runelite.externalPlugins in every
 #      profile, so the Plugin Hub copy does not load next to the dev copy, and
-#      puts the exact previous value back when the client exits.
+#      applies scripts/test-session-plugins.conf (plus enabling every plugin
+#      loaded this run) unless --no-test-set is passed. Everything is put back
+#      to its exact previous value (removing keys that were absent) on exit.
 #   6. Before the client starts (and at the end of --install-only), runs
 #      scripts/publish-runelite-share.sh so the Windows PC's share
 #      (/Users/Shared/RuneLite/plugins) gets the same jars. On by default;
@@ -73,6 +76,7 @@ PROFILES_DIR="$RL_DIR/profiles2"
 STATE_DIR="$RL_DIR/dev-loader"
 MANIFEST="$STATE_DIR/sideloaded.manifest"
 HUB_STATE="$STATE_DIR/hub-state.tsv"
+TEST_SET_STATE="$STATE_DIR/test-set-state.tsv"
 WT_STATE="$STATE_DIR/worktrees.tsv"
 JAR_STATE="$STATE_DIR/stashed-jars.tsv"
 LOCK="$STATE_DIR/pid"
@@ -93,6 +97,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SHARE_ROOT="${DEV_LOADER_SHARE_DIR:-/Users/Shared/RuneLite}"
 PUBLISH_SCRIPT="${DEV_LOADER_PUBLISH:-$SCRIPT_DIR/publish-runelite-share.sh}"
+TEST_PLUGINS_CONF="${DEV_LOADER_TEST_PLUGINS_CONF:-$SCRIPT_DIR/test-session-plugins.conf}"
 PERF_DIR="${DEV_LOADER_PERF_DIR:-$REPO_ROOT/.perf}"
 PERF_KEEP="${DEV_LOADER_PERF_KEEP:-10}"
 PERF_SUMMARY_SCRIPT="${DEV_LOADER_PERF_SUMMARY:-$SCRIPT_DIR/perf-summary.sh}"
@@ -112,6 +117,7 @@ PLUGIN_ARG=""
 KEEP_SESSION=0
 INSTALL_ONLY=0
 PUBLISH_SHARE=1
+TEST_SET=1
 CLIENT_DEBUG=0
 PERF=1
 PERF_LIVE=0
@@ -138,6 +144,10 @@ P_SLUG=()
 P_NAME=()
 P_SRC=()
 
+# Test-session profile overrides, as parallel arrays.
+TS_KEYS=()
+TS_VALS=()
+
 say() { printf '%s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'dev-loader: %s\n' "$*" >&2; exit 1; }
@@ -155,7 +165,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,19s/^# \{0,1\}//p' "$0"
+	sed -n '3,20s/^# \{0,1\}//p' "$0"
 }
 
 parse_args() {
@@ -174,6 +184,8 @@ parse_args() {
 		--install-only) INSTALL_ONLY=1 ;;
 		--publish-share) PUBLISH_SHARE=1 ;;
 		--no-publish-share) PUBLISH_SHARE=0 ;;
+		--test-set) TEST_SET=1 ;;
+		--no-test-set) TEST_SET=0 ;;
 		--debug) CLIENT_DEBUG=1 ;;
 		--perf) PERF=1 ;;
 		--no-perf) PERF=0 PERF_LIVE=0 ;;
@@ -228,6 +240,17 @@ set_prop() { # set_prop <file> <key> <value>: rewrite that one line, atomically,
 		END { if (!done) print ENVIRON["K"] "=" ENVIRON["V"] }' "$1" > "$tmp" && mv "$tmp" "$1"
 }
 
+del_prop() { # del_prop <file> <key>: remove that key's line(s), atomically, keeping the file mode
+	local tmp="$1.dev-loader.tmp"
+	cp -p "$1" "$tmp" || return 1
+	if K=$2 awk 'index($0, ENVIRON["K"] "=") == 1 { next } { print }' "$1" > "$tmp"; then
+		mv "$tmp" "$1"
+	else
+		rm -f "$tmp"
+		return 1
+	fi
+}
+
 # ------------------------------------------------------------- RuneLite state
 
 runelite_running() {
@@ -262,7 +285,8 @@ ensure_backup_dir() {
 
 backup_profile() {
 	ensure_backup_dir
-	cp -p "$1" "$BACKUP_DIR/"
+	# Keep the first (pre-session) copy when multiple steps edit the same profile.
+	[ -e "$BACKUP_DIR/${1##*/}" ] || cp -p "$1" "$BACKUP_DIR/"
 }
 
 hub_off() { # hub_off <slug,slug>: take them out of runelite.externalPlugins everywhere
@@ -309,6 +333,183 @@ restore_hub() {
 	act "clear Hub state" rm -f "$HUB_STATE"
 }
 
+ts_put() { # ts_put <key> <value>: add or update one test-session override
+	local key=$1 val=$2 i=0
+	while [ "$i" -lt "${#TS_KEYS[@]}" ]; do
+		if [ "${TS_KEYS[$i]}" = "$key" ]; then
+			TS_VALS[i]=$val
+			return 0
+		fi
+		i=$((i + 1))
+	done
+	TS_KEYS+=("$key")
+	TS_VALS+=("$val")
+}
+
+plugin_enable_keys() { # plugin_enable_keys <plugin src dir>: runelite.<name> for each @PluginDescriptor class
+	local root="$1/src/main/java" f
+	[ -d "$root" ] || return 0
+	find "$root" -name '*.java' -type f | LC_ALL=C sort | while IFS= read -r f; do
+		grep -q '@PluginDescriptor' "$f" || continue
+		tr '\r\n\t' '   ' < "$f" | awk '{
+			if (!match($0, /@PluginDescriptor[ ]*\(/)) next
+			seg = substr($0, RSTART); j = index(seg, " class "); if (!j) next
+			desc = substr(seg, 1, j); rest = substr(seg, j + 7)
+			sub(/^ +/, "", rest); split(rest, w, /[^A-Za-z0-9_]/)
+			name = w[1]
+			if (match(desc, /configName[ ]*=[ ]*"[^"]*"/)) {
+				c = substr(desc, RSTART, RLENGTH); sub(/^[^"]*"/, "", c); sub(/"$/, "", c)
+				if (c != "") name = c
+			}
+			if (name != "") print "runelite." tolower(name)
+		}'
+	done
+}
+
+load_test_set() { # populate TS_KEYS / TS_VALS from TEST_PLUGINS_CONF + plugins loaded this run
+	TS_KEYS=()
+	TS_VALS=()
+	local line directive arg key val i=0 src
+	if [ -f "$TEST_PLUGINS_CONF" ]; then
+		while IFS= read -r line || [ -n "$line" ]; do
+			line=$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+			case "$line" in '' | '#'*) continue ;; esac
+			directive=${line%%[[:space:]]*}
+			arg=${line#"$directive"}
+			arg=$(printf '%s' "$arg" | sed 's/^[[:space:]]*//')
+			case "$directive" in
+			off)
+				key=$(printf '%s' "${arg%%#*}" | sed 's/[[:space:]]*$//')
+				[ -n "$key" ] && ts_put "$key" "false"
+				;;
+			on)
+				key=$(printf '%s' "${arg%%#*}" | sed 's/[[:space:]]*$//')
+				[ -n "$key" ] && ts_put "$key" "true"
+				;;
+			set)
+				case "$arg" in
+				*=*)
+					key=${arg%%=*}
+					val=${arg#*=}
+					key=$(printf '%s' "$key" | sed 's/[[:space:]]*$//')
+					[ -n "$key" ] && ts_put "$key" "$val"
+					;;
+				*) warn "$TEST_PLUGINS_CONF: ignoring malformed set line: $line" ;;
+				esac
+				;;
+			*) warn "$TEST_PLUGINS_CONF: ignoring unknown directive: $line" ;;
+			esac
+		done < "$TEST_PLUGINS_CONF"
+	else
+		warn "test-session plugin config not found: $TEST_PLUGINS_CONF"
+	fi
+	while [ "$i" -lt "${#P_SRC[@]}" ]; do
+		src=${P_SRC[$i]}
+		[ -d "$src/src/main/java" ] || src=${P_DIR[$i]}
+		while IFS= read -r key; do
+			[ -n "$key" ] && ts_put "$key" "true"
+		done < <(plugin_enable_keys "$src")
+		i=$((i + 1))
+	done
+}
+
+test_set_apply() { # apply test-session plugin overrides to every user profile; restored on exit
+	[ "$TEST_SET" = 1 ] || return 0
+	load_test_set
+	[ "${#TS_KEYS[@]}" -gt 0 ] || return 0
+	local f i key val cur present cur_desc changed header_printed
+	while IFS= read -r f; do
+		changed=0
+		header_printed=0
+		i=0
+		while [ "$i" -lt "${#TS_KEYS[@]}" ]; do
+			key=${TS_KEYS[$i]}
+			val=${TS_VALS[$i]}
+			if cur=$(get_prop "$f" "$key"); then
+				present=1
+				if [ "$cur" = "$val" ]; then
+					i=$((i + 1))
+					continue
+				fi
+				cur_desc=$cur
+			else
+				present=0
+				cur=""
+				cur_desc="(absent)"
+			fi
+			if is_dry; then
+				if [ "$header_printed" = 0 ]; then
+					say "Test-session plugins in profile ${f##*/}:"
+					header_printed=1
+				fi
+				say "  [dry-run] would set $key=$val (was $cur_desc)"
+			else
+				backup_profile "$f"
+				mkdir -p "$STATE_DIR"
+				# Recorded before the write, so a crash between the two still restores.
+				if [ "$present" = 1 ]; then
+					printf '%s\t%s\tVALUE:%s\n' "$f" "$key" "$cur" >> "$TEST_SET_STATE"
+				else
+					printf '%s\t%s\tABSENT\n' "$f" "$key" >> "$TEST_SET_STATE"
+				fi
+				set_prop "$f" "$key" "$val" || die "could not write ${f##*/}"
+			fi
+			changed=$((changed + 1))
+			i=$((i + 1))
+		done
+		if ! is_dry && [ "$changed" -gt 0 ]; then
+			say "Test-session plugins applied to ${f##*/} ($changed keys; restored on exit)"
+		fi
+	done < <(profile_files)
+}
+
+restore_test_set() {
+	[ -s "$TEST_SET_STATE" ] || return 0
+	local line f rest key state orig last_f="" count=0 missing_f=""
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		f=${line%%"$TAB"*}
+		rest=${line#*"$TAB"}
+		key=${rest%%"$TAB"*}
+		state=${rest#*"$TAB"}
+		[ -n "$f" ] && [ -n "$key" ] || continue
+		if is_dry; then
+			if [ "$state" = "ABSENT" ]; then
+				say "  [dry-run] would remove $key from ${f##*/}"
+			else
+				say "  [dry-run] would restore $key=${state#VALUE:} in ${f##*/}"
+			fi
+			continue
+		fi
+		if [ ! -f "$f" ]; then
+			if [ "$f" != "$missing_f" ]; then
+				warn "profile ${f##*/} no longer exists; not recreating it (backups: $STATE_DIR/backups)"
+				missing_f=$f
+			fi
+			continue
+		fi
+		if [ -n "$last_f" ] && [ "$f" != "$last_f" ] && [ "$count" -gt 0 ]; then
+			say "restored test-session plugins in ${last_f##*/} ($count keys)"
+			count=0
+		fi
+		last_f=$f
+		if [ "$state" = "ABSENT" ]; then
+			del_prop "$f" "$key" || warn "could not remove $key from ${f##*/}"
+		elif [ "${state#VALUE:}" != "$state" ]; then
+			orig=${state#VALUE:}
+			set_prop "$f" "$key" "$orig" || warn "could not restore $key in ${f##*/}"
+		else
+			warn "unrecognized test-session state entry for $key in ${f##*/}"
+			continue
+		fi
+		count=$((count + 1))
+	done < "$TEST_SET_STATE"
+	if ! is_dry && [ -n "$last_f" ] && [ "$count" -gt 0 ]; then
+		say "restored test-session plugins in ${last_f##*/} ($count keys)"
+	fi
+	act "clear test-session plugin state" rm -f "$TEST_SET_STATE"
+}
+
 remove_loader_jars() { # only what the manifest says the loader placed
 	[ -f "$MANIFEST" ] || return 0
 	local name
@@ -346,6 +547,7 @@ remove_worktrees() {
 
 restore_all() {
 	restore_hub
+	restore_test_set
 	remove_loader_jars
 	restore_jars
 	remove_worktrees
@@ -354,7 +556,7 @@ restore_all() {
 	return 0
 }
 
-has_leftovers() { [ -s "$HUB_STATE" ] || [ -s "$MANIFEST" ] || [ -s "$WT_STATE" ] || [ -s "$JAR_STATE" ]; }
+has_leftovers() { [ -s "$HUB_STATE" ] || [ -s "$TEST_SET_STATE" ] || [ -s "$MANIFEST" ] || [ -s "$WT_STATE" ] || [ -s "$JAR_STATE" ]; }
 
 cmd_restore() {
 	refuse_if_running
@@ -1382,6 +1584,7 @@ main() {
 	stash_jars
 	for i in "${!P_DIR[@]}"; do is_sideloaded "$i" && sideload_plugin "$i"; done
 	hub_off "$(IFS=,; printf '%s' "${P_SLUG[*]}")"
+	test_set_apply
 	publish_share
 	launch
 }

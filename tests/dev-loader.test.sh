@@ -118,6 +118,21 @@ make_plugin() { # make_plugin <dir> <slug> <displayName>
 	git -C "$work" push -q -u origin main
 }
 
+add_plugin_class() { # add_plugin_class <dir> <ClassName> [configName]
+	local work="$DEV_LOADER_PLUGIN_DIR/$1" cls=$2 cfg=${3:-} pkg="$DEV_LOADER_PLUGIN_DIR/$1/src/main/java/com/example"
+	mkdir -p "$pkg"
+	if [ -n "$cfg" ]; then
+		printf 'package com.example;\n@PluginDescriptor(\n\tname = "%s",\n\tconfigName = "%s"\n)\npublic class %s extends Plugin {}\n' \
+			"$cls" "$cfg" "$cls" > "$pkg/$cls.java"
+	else
+		printf 'package com.example;\n@PluginDescriptor(\n\tname = "%s"\n)\npublic class %s extends Plugin {}\n' \
+			"$cls" "$cls" > "$pkg/$cls.java"
+	fi
+	git -C "$work" add -A
+	git -C "$work" commit -q -m "add $cls"
+	git -C "$work" push -q origin main
+}
+
 push_upstream_commit() { # push a new commit to origin/main from a second clone
 	local dir=$1 c="$T/clone-$1"
 	git clone -q "$T/origin/$dir.git" "$c"
@@ -718,6 +733,195 @@ test_perf_prunes_jfr_and_client_logs_to_newest_10() {
 	check "newer log kept (05)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000005.log" ]
 	check "newest old log kept (13)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000013.log" ]
 	check "unrelated file untouched" [ -f "$DEV_LOADER_PERF_DIR/notes.txt" ]
+}
+
+# ---------------------------------------------------- test-session plugin set
+# Failure cases first, then round-trip, dry-run and opt-out behavior.
+
+test_test_set_refuses_while_runelite_runs() {
+	two_plugins
+	make_profile "Main-1.properties" "group-ironman"
+	printf 'runelite.loottrackerplugin=true\nshortestpath.showSidebarPanel=true\n' >> "$RL/profiles2/Main-1.properties"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	touch "$FAKE_STATE/running"
+	local out rc
+	out=$(loader --plugins group-ironman --fast </dev/null)
+	rc=$?
+	check "non-zero exit" [ "$rc" != 0 ]
+	check "says RuneLite is running" contains "$out" "RuneLite is running"
+	check "profile untouched" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "no test-set state created" [ ! -e "$RL/dev-loader/test-set-state.tsv" ]
+}
+
+test_test_set_crash_between_record_and_write_restores() {
+	two_plugins
+	make_plugin shopping-run-plugin shopping-run "Shopping Run"
+	add_plugin_class shopping-run-plugin ShoppingRunPlugin
+	make_profile "Main-1.properties" "group-ironman"
+	printf 'runelite.loottrackerplugin=true\nrunelite.shoppingrunplugin=false\nshortestpath.showSidebarPanel=true\n' \
+		>> "$RL/profiles2/Main-1.properties"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+
+	# 1. Crash strictly between recording a key in test-set-state.tsv and writing it.
+	# Override set_prop to succeed once, then abort on the second key BEFORE writing.
+	bash -c '
+		source "$1"
+		REAL_SET_PROP=$(declare -f set_prop)
+		eval "${REAL_SET_PROP/set_prop/real_set_prop}"
+		WRITES=0
+		set_prop() {
+			WRITES=$((WRITES + 1))
+			if [ "$WRITES" -eq 2 ]; then
+				exit 99
+			fi
+			real_set_prop "$@"
+		}
+		P_DIR=("$DEV_LOADER_PLUGIN_DIR/group-ironman-plugin" "$DEV_LOADER_PLUGIN_DIR/shopping-run-plugin")
+		P_SLUG=("group-ironman" "shopping-run")
+		P_NAME=("GIM Utilities" "Shopping Run")
+		P_SRC=("${P_DIR[0]}" "${P_DIR[1]}")
+		test_set_apply
+	' crash-between "$LOADER" >/dev/null 2>&1
+
+	check "state recorded at least 2 entries before crash" [ "$(wc -l < "$RL/dev-loader/test-set-state.tsv" | tr -d ' ')" -ge 2 ]
+	local out
+	out=$(loader --restore </dev/null)
+	check "restore succeeded" contains "$out" "restored"
+	check "profile restored byte-for-byte after mid-apply crash" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "state file cleared" [ ! -s "$RL/dev-loader/test-set-state.tsv" ]
+
+	# 2. SIGKILL mid-session, then next-start crash recovery restores automatically.
+	printf '%s\n' 'kill -9 "$(cat "$HOME/.runelite/dev-loader/pid")"' > "$FAKE_STATE/on-run"
+	printf '\n' | loader --plugins shopping-run,group-ironman --fast >/dev/null
+	rm -f "$FAKE_STATE/on-run"
+	check "crash left loottracker off" grep -qx 'runelite.loottrackerplugin=false' "$RL/profiles2/Main-1.properties"
+	check "crash left shoppingrun on" grep -qx 'runelite.shoppingrunplugin=true' "$RL/profiles2/Main-1.properties"
+	check "crash left absent key written" grep -qx 'runelite.immersivedropsplugin=false' "$RL/profiles2/Main-1.properties"
+	check "crash left state file" [ -s "$RL/dev-loader/test-set-state.tsv" ]
+
+	out=$(printf '\n' | loader --plugins shopping-run,group-ironman --fast)
+	check "next run noticed crash" contains "$out" "did not finish"
+	check "next run restored exact bytes on exit" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "state cleared after next run" [ ! -s "$RL/dev-loader/test-set-state.tsv" ]
+}
+
+test_test_set_absent_key_removed_on_restore() {
+	two_plugins
+	make_plugin shopping-run-plugin shopping-run "Shopping Run"
+	add_plugin_class shopping-run-plugin ShoppingRunPlugin
+	make_plugin quest-route-plugin quest-route "Quest Route"
+	add_plugin_class quest-route-plugin QuestRoutePlugin questroute
+	make_profile "Main-1.properties" "xp-goalz"
+	make_profile '$rsprofile--1.properties' "xp-goalz"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	cp "$RL/profiles2/\$rsprofile--1.properties" "$T/rs.orig"
+
+	printf '\n' | loader --plugins group-ironman,shopping-run,quest-route --fast >/dev/null
+
+	local during="$FAKE_STATE/profiles-during-run/Main-1.properties"
+	local k
+	for k in \
+		runelite.loottrackerplugin \
+		runelite.hiscoreplugin \
+		runelite.skillcalculatorplugin \
+		runelite.screenmarkerplugin \
+		runelite.prayermarkersplugin \
+		runelite.timetrackingplugin \
+		runelite.worldhopperplugin \
+		runelite.starcallingassistplugin \
+		runelite.immersivedropsplugin \
+		runelite.immersivepetsplugin \
+		runelite.immersiveskillingplugin
+	do
+		check "off during run: $k" grep -qx "$k=false" "$during"
+	done
+	check "xptracker on during run" grep -qx 'runelite.xptrackerplugin=true' "$during"
+	check "sideloaded class key on during run" grep -qx 'runelite.shoppingrunplugin=true' "$during"
+	check "sideloaded configName key on during run" grep -qx 'runelite.questroute=true' "$during"
+	check "shortestpath sidebar off during run" grep -qx 'shortestpath.showSidebarPanel=false' "$during"
+
+	check "rsprofile untouched during run" cmp -s "$FAKE_STATE/profiles-during-run/\$rsprofile--1.properties" "$T/rs.orig"
+	check "rsprofile untouched after exit" cmp -s "$RL/profiles2/\$rsprofile--1.properties" "$T/rs.orig"
+	check "all absent keys removed (exact byte restore)" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "state file cleared" [ ! -s "$RL/dev-loader/test-set-state.tsv" ]
+}
+
+test_test_set_false_true_false_round_trip() {
+	two_plugins
+	make_plugin shopping-run-plugin shopping-run "Shopping Run"
+	add_plugin_class shopping-run-plugin ShoppingRunPlugin
+	make_profile "GroupShip-1.properties" "xp-goalz"
+	printf 'runelite.shoppingrunplugin=false\nrunelite.xptrackerplugin=false\n' >> "$RL/profiles2/GroupShip-1.properties"
+	cp "$RL/profiles2/GroupShip-1.properties" "$T/gs.orig"
+
+	printf '\n' | loader --plugins group-ironman,shopping-run --fast >/dev/null
+
+	local during="$FAKE_STATE/profiles-during-run/GroupShip-1.properties"
+	check "shoppingrun turned true during run" grep -qx 'runelite.shoppingrunplugin=true' "$during"
+	check "xptracker turned true during run" grep -qx 'runelite.xptrackerplugin=true' "$during"
+	check "shoppingrun restored to false" grep -qx 'runelite.shoppingrunplugin=false' "$RL/profiles2/GroupShip-1.properties"
+	check "xptracker restored to false" grep -qx 'runelite.xptrackerplugin=false' "$RL/profiles2/GroupShip-1.properties"
+	check "exact byte-for-byte restore" cmp -s "$RL/profiles2/GroupShip-1.properties" "$T/gs.orig"
+}
+
+test_test_set_existing_user_value_restored_byte_for_byte() {
+	two_plugins
+	local conf="$T/custom-test-set.conf"
+	printf 'off runelite.loottrackerplugin\nset custom.weird=override\nset custom.absentLiteral=override\n' > "$conf"
+	make_profile "Main-1.properties" "group-ironman,xp-goalz"
+	printf 'runelite.loottrackerplugin=true\ncustom.weird=a\\b:c=d  \ncustom.absentLiteral=ABSENT\n' >> "$RL/profiles2/Main-1.properties"
+	chmod 600 "$RL/profiles2/Main-1.properties"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+
+	printf '\n' | DEV_LOADER_TEST_PLUGINS_CONF="$conf" loader --plugins group-ironman --fast >/dev/null
+
+	local during="$FAKE_STATE/profiles-during-run/Main-1.properties"
+	check "custom.weird overridden during run" grep -qx 'custom.weird=override' "$during"
+	check "custom.absentLiteral overridden during run" grep -qx 'custom.absentLiteral=override' "$during"
+	check "exact bytes restored (slashes, trailing spaces, literal ABSENT)" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "file mode 600 preserved" [ "$(stat -f %Lp "$RL/profiles2/Main-1.properties" 2>/dev/null || stat -c %a "$RL/profiles2/Main-1.properties")" = 600 ]
+	# Backup must hold the pristine pre-session profile (before hub_off AND test_set_apply).
+	check "backup holds pristine original" sh -c "cmp -s '$RL/dev-loader/backups/'*/Main-1.properties '$T/main.orig'"
+}
+
+test_test_set_dry_run_writes_nothing() {
+	two_plugins
+	make_plugin shopping-run-plugin shopping-run "Shopping Run"
+	add_plugin_class shopping-run-plugin ShoppingRunPlugin
+	# Dirty checkout so make_worktree uses a dry-run placeholder P_SRC: class discovery must still work.
+	printf 'dirty\n' >> "$DEV_LOADER_PLUGIN_DIR/shopping-run-plugin/build.gradle"
+	make_profile "Main-1.properties" "group-ironman"
+	printf 'runelite.loottrackerplugin=true\nrunelite.shoppingrunplugin=false\nshortestpath.showSidebarPanel=true\n' \
+		>> "$RL/profiles2/Main-1.properties"
+
+	local before after out
+	before=$(snapshot)
+	out=$(loader --dry-run --plugins shopping-run,group-ironman </dev/null)
+	after=$(snapshot)
+
+	check "no file changed or created" [ "$before" = "$after" ]
+	check "dry-run lists loottracker off" contains "$out" "runelite.loottrackerplugin=false"
+	check "dry-run lists immersivedrops off" contains "$out" "runelite.immersivedropsplugin=false"
+	check "dry-run lists shoppingrun on" contains "$out" "runelite.shoppingrunplugin=true"
+	check "dry-run lists xptracker on" contains "$out" "runelite.xptrackerplugin=true"
+	check "dry-run lists shortestpath sidebar off" contains "$out" "shortestpath.showSidebarPanel=false"
+	check "no test-set state created" [ ! -e "$RL/dev-loader/test-set-state.tsv" ]
+}
+
+test_no_test_set_leaves_profiles_untouched() {
+	two_plugins
+	make_plugin shopping-run-plugin shopping-run "Shopping Run"
+	add_plugin_class shopping-run-plugin ShoppingRunPlugin
+	make_profile "Main-1.properties" "xp-goalz"
+	printf 'runelite.loottrackerplugin=true\nrunelite.shoppingrunplugin=false\nshortestpath.showSidebarPanel=true\n' \
+		>> "$RL/profiles2/Main-1.properties"
+	cp "$RL/profiles2/Main-1.properties" "$T/main.orig"
+
+	printf '\n' | loader --no-test-set --plugins group-ironman,shopping-run --fast >/dev/null
+
+	check "profile untouched during run" cmp -s "$FAKE_STATE/profiles-during-run/Main-1.properties" "$T/main.orig"
+	check "profile untouched after exit" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
+	check "no test-set state created" [ ! -e "$RL/dev-loader/test-set-state.tsv" ]
 }
 
 # ---------------------------------------------------------------------- run
