@@ -102,6 +102,7 @@ scripts/dev-loader.sh --plugins combat-vitals,"GIM Utilities"
 scripts/dev-loader.sh --fast            # skip the plugins' tests
 scripts/dev-loader.sh --dry-run         # print every step, change nothing
 scripts/dev-loader.sh --restore         # undo a session that died mid-way
+scripts/dev-loader.sh --merge-all       # test, update, squash-merge every open PR over REST (no AI); skips drafts, .merge-hold entries, runelite/ origins; also [m] at the unmerged prompt
 scripts/dev-loader.sh --keep-session    # see "RuneLite account" below
 scripts/dev-loader.sh --install-only --plugins combat-vitals,questpath
                                         # refresh the jars that stay in sideloaded-plugins, no client

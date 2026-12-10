@@ -1,0 +1,12 @@
+# PRs that dev-loader.sh --merge-all (and [m] Merge all) must never merge.
+# One `<repo>:<pr>` per line. <repo> is the plugin checkout's directory name;
+# `<repo>:*` holds every PR of that repo. `#` starts a comment. --dry-run lists
+# these. Remove a line to release the PR.
+
+# Server-side PR: it must ship with its server deploy, not on a plugin merge.
+group-ironman-plugin:9
+
+# combat-vitals has a Plugin Hub publish in flight: a main merge now changes
+# what the Hub PR is pinned to. Narrow this to one PR number once the Hub PR is
+# merged, or delete it.
+combat-vitals-plugin:*

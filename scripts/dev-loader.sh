@@ -16,6 +16,23 @@
 #   scripts/dev-loader.sh --no-perf        disable Java Flight Recorder perf monitoring
 #   scripts/dev-loader.sh --perf-live      log per-plugin CPU share once a minute while running
 #   scripts/dev-loader.sh --perf-summary [FILE]  summarize the latest (or given) .perf/*.jfr recording
+#   scripts/dev-loader.sh --merge-all      test, rebase and squash-merge every open PR, no AI
+#
+# --merge-all (also [m] at the unmerged-work prompt) works through every
+# plugin (or --plugins), oldest PR first. Skipped and listed, never merged:
+# drafts, PRs not based on main, PRs named in .merge-hold (repo:pr per line),
+# every PR of a repo whose origin is under github.com/runelite/, and PRs whose
+# mergeable is still UNKNOWN after one re-read (5s later). A PR that is behind
+# or conflicting gets the REST update-branch call (merge of main into the PR
+# branch, pinned with expected_head_sha); each PR head is tested with
+# ./gradlew test, then squash-merged over REST, pinned with `sha` to the tested
+# head (GitHub answers 409 when the head moved: reported, never retried).
+# Writes use `gh api -X PUT`, not `gh pr merge`: GitHub refuses the GraphQL
+# mutations for this account. Failing tests never merge. Nothing is
+# force-pushed: a PR that still conflicts becomes one StayPoint fix task.
+# Steps go to ~/.runelite/dev-loader/merge-all-<time>.jsonl, then a summary.
+# --dry-run prints what each PR would get (and the held list) and makes no
+# write call.
 #
 # What it does, in order:
 #   1. Refuses while any RuneLite client is open: both would write the same
@@ -108,6 +125,7 @@ PERF_REPO_DIR=""
 PERF_LIVE_PID=""
 PERF_FINISHED=0
 RESTORE=0
+MERGE_ALL=0
 CLEANUP_ARMED=0
 WT_ROOT=""
 BACKUP_DIR=""
@@ -168,6 +186,7 @@ parse_args() {
 			;;
 		--perf-summary=*) PERF_SUMMARY_MODE=1 PERF_SUMMARY_FILE=${1#*=} ;;
 		--restore) RESTORE=1 ;;
+		--merge-all) MERGE_ALL=1 ;;
 		-h | --help) usage; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
 		esac
@@ -682,14 +701,306 @@ warn_unmerged() {
 prompt_unmerged() {
 	local ans
 	while :; do
-		printf '[c] Copy for AI  [Enter] continue  [q] quit > '
+		printf '[c] Copy for AI  [m] Merge all  [Enter] continue  [q] quit > '
 		IFS= read -r ans || ans=""
 		case "$ans" in
+		m | M)
+			merge_all
+			say "Main moved. Run the dev loader again to build it."
+			exit 0
+			;;
 		c | C) printf '%s\n' "$REPORT" | pbcopy && say "Copied. Paste it to Claude." ;;
 		q | Q) say "Quit before building anything."; exit 0 ;;
 		*) return 0 ;;
 		esac
 	done
+}
+
+# ---------------------------------------------------------------- merge all
+# [m] Merge all / --merge-all: test and merge every open PR, no AI. Never
+# force-pushes; a PR that still conflicts after the REST update-branch call
+# becomes one StayPoint fix task. Merges are pinned to the head that was tested.
+#
+# Every write goes through the REST API (`gh api -X PUT repos/O/R/pulls/N/...`):
+# GitHub refuses the GraphQL mutations behind `gh pr merge` and
+# `gh pr update-branch` for this account. Both calls carry the head sha
+# (`sha` on merge, `expected_head_sha` on update-branch), so a head that moved
+# is a 409/422 from GitHub, reported and never retried.
+#
+# Never touched: draft PRs, PRs not based on main, PRs listed in .merge-hold,
+# and any repo whose origin is under github.com/runelite/.
+
+MERGE_ORG="${DEV_LOADER_TASK_ORG:-RuneLite}"
+# One `repo:pr` per line (repo is the checkout's directory name; `repo:*` holds
+# every PR of that repo); `#` starts a comment. Held PRs are listed, not merged.
+MERGE_HOLD="${DEV_LOADER_MERGE_HOLD:-$REPO_ROOT/.merge-hold}"
+UNKNOWN_WAIT="${DEV_LOADER_UNKNOWN_WAIT:-5}"  # seconds before the one re-read of mergeable=UNKNOWN
+REBASE_WAIT="${DEV_LOADER_REBASE_WAIT:-30}"   # seconds to wait for GitHub's async update-branch to move the head
+MERGE_SLUG=""                                 # owner/repo of the repo being worked, for the REST paths
+MERGE_PR_FIELDS='.[] | [.number, .isDraft, .mergeable, .mergeStateStatus, .headRefOid, .baseRefName, .createdAt, .headRefName, .title] | @tsv'
+MERGE_ROWS=""
+MERGE_LOG=""
+
+merge_event() { # merge_event <outcome> <repo dir> <pr> <detail>: one JSONL line and one summary row
+	local outcome=$1 repo=$2 pr=$3 detail=$4
+	say "  #$pr ${repo##*/}: $outcome: $detail"
+	MERGE_ROWS="$MERGE_ROWS$outcome$TAB${repo##*/}$TAB#$pr$TAB$detail"$'\n'
+	[ -n "$MERGE_LOG" ] || return 0
+	jq -nc --arg ts "$(date -u +%FT%TZ)" --arg outcome "$outcome" --arg repo "$repo" --arg pr "$pr" --arg detail "$detail" \
+		'{ts: $ts, outcome: $outcome, repo: $repo, pr: $pr, detail: $detail}' >> "$MERGE_LOG"
+}
+
+merge_prs() { (cd "$1" && gh pr list --state open --limit 100 \
+	--json number,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,createdAt,headRefName,title \
+	--jq "sort_by(.createdAt, .number) | $MERGE_PR_FIELDS"); }
+
+pr_head() { (cd "$1" && gh pr view "$2" --json headRefOid --jq .headRefOid); }
+
+pr_state() { # pr_state <repo> <pr>: mergeable<TAB>mergeStateStatus<TAB>head, read fresh
+	(cd "$1" && gh pr view "$2" --json mergeable,mergeStateStatus,headRefOid --jq '[.mergeable, .mergeStateStatus, .headRefOid] | @tsv')
+}
+
+repo_slug() { (cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner); }
+
+gh_put() { # gh_put <repo> <endpoint> [-f k=v]...: a REST PUT; failure text on stdout, one line, trimmed
+	local repo=$1 out rc
+	shift
+	out=$(cd "$repo" && gh api -X PUT "$@" 2>&1)
+	rc=$?
+	out=$(printf '%s' "$out" | tr '\n\t' '  ')
+	printf '%s' "${out:0:200}"
+	return $rc
+}
+
+is_held() { # is_held <repo dir> <pr>: is repo:pr (or repo:*) in the hold file
+	local name=${1##*/} line
+	[ -f "$MERGE_HOLD" ] || return 1
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=$(printf '%s' "${line%%#*}" | tr -d '[:space:]')
+		case "$line" in "$name:$2" | "$name:*") return 0 ;; esac
+	done < "$MERGE_HOLD"
+	return 1
+}
+
+list_holds() { # the hold file's live entries, for --dry-run
+	local line
+	[ -f "$MERGE_HOLD" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=$(printf '%s' "${line%%#*}" | tr -d '[:space:]')
+		[ -z "$line" ] || say "  held: $line"
+	done < "$MERGE_HOLD"
+}
+
+is_runelite_origin() { # is_runelite_origin <repo dir>: origin is under github.com/runelite/ (https or ssh)
+	local url
+	url=$(git -C "$1" config --get remote.origin.url 2>/dev/null | tr '[:upper:]' '[:lower:]')
+	case "$url" in *github.com[:/]runelite/*) return 0 ;; esac
+	return 1
+}
+
+conflict_files() { # conflict_files <repo> <pr> <sha>: files that would conflict with origin/main, space separated; empty when none
+	local out
+	git -C "$1" fetch --quiet origin "pull/$2/head" 2>/dev/null # the head may not be a local object yet
+	set -- "$1" "$3"
+	out=$(git -C "$1" merge-tree --write-tree --name-only --no-messages "$(main_ref "$1")" "$2" 2>/dev/null | sed '1d; /^$/,$d')
+	printf '%s' "$out" | tr '\n' ' '
+}
+
+conflict_task() { # conflict_task <repo> <pr> <title> <files>: exactly one fix task for a PR that will not update
+	local repo=$1 pr=$2 title=$3 files=$4 brief
+	brief="# Fix conflicts on PR #$pr: $title
+
+The dev loader's Merge all could not bring PR #$pr up to date with $MAIN_BRANCH. It was not force-pushed.
+Conflicting files: $files
+
+## Do
+Rebase the PR branch onto $MAIN_BRANCH, resolve the conflicts, run ./gradlew test, and push the branch. Do not merge.
+
+## Spec interview
+Automated by scripts/dev-loader.sh --merge-all (Board 2026-12-01): conflicts are auto-rebased; only what still conflicts becomes a task. No AI in the loop."
+	if staypoint task create --org "$MERGE_ORG" --repo "$repo" -b --kind coding --brief "$brief" "Fix merge conflicts on PR #$pr: $title" >/dev/null 2>&1; then
+		merge_event task-created "$repo" "$pr" "conflicts: $files"
+	else
+		merge_event skipped "$repo" "$pr" "conflicts: $files; the staypoint task could not be created"
+	fi
+}
+
+test_pr_head() { # test_pr_head <repo> <pr> <sha>: ./gradlew test on exactly that commit; 0 only when green
+	local repo=$1 pr=$2 sha=$3 wt rc
+	git -C "$repo" fetch --quiet origin "pull/$pr/head" 2>/dev/null || return 2
+	[ "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$sha" ] || return 3
+	wt=$(mktemp -d "${TMPDIR:-/tmp}/dev-loader-merge.XXXXXX") || return 2
+	git -C "$repo" worktree add --detach --quiet "$wt/src" "$sha" || { rm -rf "$wt"; return 2; }
+	run_gradle "$wt/src" test >/dev/null 2>&1
+	rc=$?
+	git -C "$repo" worktree remove --force "$wt/src" 2>/dev/null
+	git -C "$repo" worktree prune
+	rm -rf "$wt"
+	return $rc
+}
+
+needs_update() { # needs_update <mergeable> <mergeStateStatus>: behind or conflicting
+	case "$1/$2" in CONFLICTING/* | */BEHIND | */DIRTY) return 0 ;; esac
+	return 1
+}
+
+skip_reason() { # skip_reason <repo> <pr> <draft> <base>: why this PR is never touched; empty when it may go on
+	if is_held "$1" "$2"; then printf 'held in .merge-hold'
+	elif [ "$3" = true ]; then printf 'draft'
+	elif [ "$4" != "$MAIN_BRANCH" ]; then printf 'base is %s, not %s' "$4" "$MAIN_BRANCH"
+	fi
+}
+
+merge_plan() { # merge_plan <repo> <pr> <mergeable> <state> <sha>: --dry-run's line, no write and no gh call
+	local who="  [dry-run] #$2 ${1##*/}:"
+	[ "$3" != UNKNOWN ] || say "$who mergeable is UNKNOWN: re-read once after ${UNKNOWN_WAIT}s, skipped if it is still UNKNOWN"
+	if needs_update "$3" "$4"; then
+		say "$who update the branch (REST update-branch, expected_head_sha=$5); if it conflicts, one fix task; else test, then squash-merge pinned to the new head"
+	else
+		say "$who test $5, then squash-merge pinned to it"
+	fi
+}
+
+# The helpers below hand results back through M_MERGEABLE, M_STATE and M_SHA,
+# which merge_one declares local (bash scoping is dynamic).
+
+settle_unknown() { # settle_unknown <repo> <pr>: one re-read of a mergeable that GitHub had not computed yet
+	local row
+	sleep "$UNKNOWN_WAIT"
+	row=$(pr_state "$1" "$2") || return 1
+	IFS="$TAB" read -r M_MERGEABLE M_STATE M_SHA <<< "$row"
+	[ -n "$M_SHA" ] && [ "$M_MERGEABLE" != UNKNOWN ] && [ -n "$M_MERGEABLE" ]
+}
+
+update_branch() { # update_branch <repo> <pr> <title>: REST update-branch pinned to M_SHA; 0 when M_SHA is the new head
+	local repo=$1 pr=$2 title=$3 old=$M_SHA out files waited=0
+	if ! out=$(gh_put "$repo" "repos/$MERGE_SLUG/pulls/$pr/update-branch" -f "expected_head_sha=$old"); then
+		files=$(conflict_files "$repo" "$pr" "$old")
+		if [ -n "${files// /}" ]; then
+			conflict_task "$repo" "$pr" "$title" "$files"
+		else
+			merge_event skipped "$repo" "$pr" "update-branch refused with no conflicting file: $out"
+		fi
+		return 1
+	fi
+	# GitHub updates the branch asynchronously; wait for the head to move, then pin to whatever it is.
+	M_SHA=$(pr_head "$repo" "$pr") || M_SHA=""
+	while [ "$M_SHA" = "$old" ] && [ "$waited" -lt "$REBASE_WAIT" ]; do
+		sleep 2
+		waited=$((waited + 2))
+		M_SHA=$(pr_head "$repo" "$pr") || M_SHA=""
+	done
+	[ -n "$M_SHA" ] || { merge_event skipped "$repo" "$pr" "could not read the head after the update"; return 1; }
+}
+
+merge_put() { # merge_put <repo> <pr> <rebased 0|1>: squash merge over REST, pinned to M_SHA; a 409 is reported, never retried
+	local repo=$1 pr=$2 rebased=$3 out
+	if out=$(gh_put "$repo" "repos/$MERGE_SLUG/pulls/$pr/merge" -f "sha=$M_SHA" -f merge_method=squash); then
+		if [ "$rebased" = 1 ]; then
+			merge_event rebased-merged "$repo" "$pr" "updated, tested and squash-merged at $M_SHA"
+		else
+			merge_event merged "$repo" "$pr" "tested and squash-merged at $M_SHA"
+		fi
+		return 0
+	fi
+	case "$out" in
+	*409* | *"Head branch was modified"*) merge_event skipped "$repo" "$pr" "head moved before the merge (HTTP 409, not retried): $out" ;;
+	*) merge_event skipped "$repo" "$pr" "merge refused at $M_SHA: $out" ;;
+	esac
+}
+
+merge_one() { # merge_one <repo> <number> <draft> <mergeable> <state> <sha> <base> <title>
+	local repo=$1 pr=$2 draft=$3 M_MERGEABLE=$4 M_STATE=$5 M_SHA=$6 base=$7 title=$8 rebase=0 rc cur reason
+	reason=$(skip_reason "$repo" "$pr" "$draft" "$base")
+	if [ -n "$reason" ]; then merge_event skipped "$repo" "$pr" "$reason"; return 0; fi
+	if is_dry; then merge_plan "$repo" "$pr" "$M_MERGEABLE" "$M_STATE" "$M_SHA"; return 0; fi
+	if [ "$M_MERGEABLE" = UNKNOWN ] && ! settle_unknown "$repo" "$pr"; then
+		merge_event skipped "$repo" "$pr" "mergeable is UNKNOWN after one re-read; not guessing"
+		return 0
+	fi
+	if needs_update "$M_MERGEABLE" "$M_STATE"; then
+		rebase=1
+		update_branch "$repo" "$pr" "$title" || return 0
+	fi
+	test_pr_head "$repo" "$pr" "$M_SHA"
+	rc=$?
+	case "$rc" in
+	0) ;;
+	1) merge_event failed-tests "$repo" "$pr" "./gradlew test failed on $M_SHA"; return 0 ;;
+	3) merge_event skipped "$repo" "$pr" "head moved while fetching; refusing to merge an untested commit"; return 0 ;;
+	*) merge_event skipped "$repo" "$pr" "could not fetch or check out the head"; return 0 ;;
+	esac
+	cur=$(pr_head "$repo" "$pr") || cur=""
+	if [ "$cur" != "$M_SHA" ]; then
+		merge_event skipped "$repo" "$pr" "head moved after the tests ($M_SHA -> ${cur:-unknown}); refusing to merge"
+		return 0
+	fi
+	merge_put "$repo" "$pr" "$rebase"
+}
+
+merge_repo() { # merge_repo <index>: oldest PR first, re-listing and re-fetching after each merge
+	local i=$1 repo=${P_DIR[$1]} seen="" num draft mergeable state sha base created branch title prs found
+	say "${P_NAME[$i]}:"
+	if is_runelite_origin "$repo"; then
+		merge_event skipped "$repo" all "origin is under github.com/runelite/: RuneLite's own repos are never merged from here"
+		return 0
+	fi
+	if ! is_dry; then
+		MERGE_SLUG=$(repo_slug "$repo") && [ -n "$MERGE_SLUG" ] || { warn "${P_NAME[$i]}: could not read owner/repo from gh"; return 0; }
+	fi
+	act "fetch ${P_NAME[$i]}" git -C "$repo" fetch --prune --quiet origin || warn "${P_NAME[$i]}: fetch failed"
+	while :; do
+		prs=$(merge_prs "$repo") || { warn "${P_NAME[$i]}: could not list PRs (gh)"; return 0; }
+		found=0
+		while IFS="$TAB" read -r num draft mergeable state sha base created branch title; do
+			[ -n "$num" ] || continue
+			case ",$seen," in *",$num,"*) continue ;; esac
+			seen="$seen,$num"
+			found=1
+			merge_one "$repo" "$num" "$draft" "$mergeable" "$state" "$sha" "$base" "$title"
+			is_dry || git -C "$repo" fetch --prune --quiet origin
+			break # the list is stale after a merge: ask GitHub again
+		done < <(printf '%s\n' "$prs")
+		[ "$found" = 1 ] || break
+	done
+}
+
+merge_summary() {
+	local o n
+	say ""
+	say "Merge all summary"
+	printf '%-16s %s\n' OUTCOME COUNT
+	for o in merged rebased-merged failed-tests task-created skipped; do
+		n=$(printf '%s' "$MERGE_ROWS" | awk -F'\t' -v o="$o" '$1 == o' | wc -l | tr -d ' ')
+		printf '%-16s %s\n' "$o" "$n"
+	done
+	if [ -n "$MERGE_ROWS" ]; then
+		say ""
+		printf '%s' "$MERGE_ROWS" | awk -F'\t' '{ printf "%-16s %-28s %-6s %s\n", $1, $2, $3, $4 }'
+	fi
+	[ -z "$MERGE_LOG" ] || say "Log: $MERGE_LOG"
+}
+
+merge_all() { # over the picked plugins (P_DIR)
+	local i
+	command -v gh >/dev/null 2>&1 || die "gh is not installed"
+	command -v jq >/dev/null 2>&1 || die "jq is not installed"
+	MERGE_ROWS=""
+	if is_dry; then
+		say "[dry-run] nothing is updated, tested, merged, logged or created; this is what each PR would get:"
+		list_holds
+	else
+		mkdir -p "$STATE_DIR"
+		MERGE_LOG="$STATE_DIR/merge-all-$(date +%Y%m%d-%H%M%S).jsonl"
+	fi
+	for i in "${!P_DIR[@]}"; do merge_repo "$i"; done
+	is_dry || merge_summary
+}
+
+cmd_merge_all() {
+	[ "$MODE" != pick ] || MODE=all
+	select_plugins
+	merge_all
 }
 
 # ------------------------------------------------------- build and sideload
@@ -1048,6 +1359,10 @@ main() {
 		return
 	fi
 	command -v git >/dev/null 2>&1 || die "git is not installed"
+	if [ "$MERGE_ALL" = 1 ]; then
+		cmd_merge_all
+		return
+	fi
 	if [ "$INSTALL_ONLY" = 1 ]; then
 		install_only
 		return
