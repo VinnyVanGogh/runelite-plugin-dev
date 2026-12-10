@@ -11,7 +11,7 @@
 #   --description TEXT   one-line description for the manifest
 #   --tags a,b,c         Plugin Hub search tags
 #   --package PKG        java package (default com.<author-slug>.<slug-nodash>)
-#   --with a,b,c         modules: overlay, http, pure-logic, inventory, stats, storage
+#   --with a,b,c         modules: overlay, http, pure-logic, inventory, stats, storage, report-bug
 #   --runelite VERSION   pin a runelite-client version (default: latest published)
 #   --no-git             skip git init and the first commit
 #
@@ -300,6 +300,12 @@ mkdir -p "$TARGET_DIR/scripts"
 cp "$HERE/preflight.sh" "$HERE/hub-watch.py" "$HERE/install-watcher.sh" "$HERE/pr-dash.py" "$TARGET_DIR/scripts/"
 chmod +x "$TARGET_DIR/scripts/preflight.sh" "$TARGET_DIR/scripts/hub-watch.py" \
 	"$TARGET_DIR/scripts/install-watcher.sh" "$TARGET_DIR/scripts/pr-dash.py"
+
+# --------------------------------------------------------------------- perf
+
+# Every plugin gets the shared performance kit: budgets are part of done.
+# Same script a retrofit uses, so the two cannot drift.
+bash "$HERE/add-perf.sh" "$TARGET_DIR" --slug "$SLUG" --name "$DISPLAY_NAME"
 
 # -------------------------------------------------------------------- icon
 

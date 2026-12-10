@@ -102,10 +102,47 @@ scripts/dev-loader.sh --plugins combat-vitals,"GIM Utilities"
 scripts/dev-loader.sh --fast            # skip the plugins' tests
 scripts/dev-loader.sh --dry-run         # print every step, change nothing
 scripts/dev-loader.sh --restore         # undo a session that died mid-way
+scripts/dev-loader.sh --merge-all       # test, update, squash-merge every open PR over REST (no AI); skips drafts, .merge-hold entries, runelite/ origins; also [m] at the unmerged prompt
 scripts/dev-loader.sh --keep-session    # see "RuneLite account" below
 scripts/dev-loader.sh --install-only --plugins combat-vitals,questpath
                                         # refresh the jars that stay in sideloaded-plugins, no client
+scripts/dev-loader.sh --no-publish-share   # don't copy the jars to the Windows share
+scripts/dev-loader.sh --debug              # pass --debug to RuneLite (off by default to avoid log flood)
+scripts/dev-loader.sh --no-perf            # disable Java Flight Recorder perf monitoring
+scripts/dev-loader.sh --perf-live          # also log per-plugin CPU share once a minute
+scripts/dev-loader.sh --perf-summary       # summarize the newest .perf/*.jfr recording
+scripts/perf-summary.sh [path/to/file.jfr] # standalone summary command
 ```
+
+**Performance monitoring (Java Flight Recorder).** On by default: the loader
+passes `scripts/perf/jfr-init.gradle` to the host plugin's `./gradlew run` so
+the client JVM starts with `-XX:StartFlightRecording` (`settings=profile`,
+`disk=true`, `dumponexit=true`, `maxsize=256m`) writing to `.perf/session-*.jfr`
+(gitignored) with no changes to any plugin repo. On client exit — or anytime
+with `scripts/dev-loader.sh --perf-summary` / `scripts/perf-summary.sh` —
+`scripts/perf/JfrSummary.java` reads the recording via `jdk.jfr` and reports,
+per `com.vinnyvangogh.<plugin>` package plus `other` (RuneLite, Hub plugins,
+game client): CPU sample share, allocation rate, top 5 hot methods, Client
+thread time estimate, GC pauses, and Swing EDT stalls over 100 ms with the
+top stack frames, reusing the budgets in `template/perf/docs/PERFORMANCE.md`.
+Pass `--perf-live` for a one-line per-minute live CPU share readout (JDK 14+),
+or `--no-perf` to turn JFR off. If `jfr` is unavailable with the installed JDK,
+the loader warns and starts the client without perf monitoring. Old recordings
+are pruned automatically to keep only the newest 10 `session-*.jfr` files.
+
+**Client logging (no terminal flood).** By default the dev client starts with
+`--developer-mode` and *without* `--debug` (pass `--debug` to turn RuneLite
+debug logging back on). Client stdout and stderr are redirected to
+`.perf/client-<session>.log` (matching the `.jfr` session timestamp, gitignored,
+and pruned to the newest 10 logs) so the terminal only shows the loader's own
+lines, `Client log: <path>`, and the perf summary on exit.
+
+**Windows share.** When `/Users/Shared/RuneLite` exists, every run (and
+`--install-only`) also calls `scripts/publish-runelite-share.sh`, which copies
+our plugin jars to `/Users/Shared/RuneLite/plugins` as `<slug>.jar` with a
+`SHA256SUMS.txt`. A Windows PC reading that folder over SMB
+(`\\<mac>\RuneLite\plugins`) through `Run-All-Plugins.cmd` gets the same jars.
+No folder, no publish, no message; a failed publish only warns.
 
 Suggested alias:
 
@@ -201,19 +238,73 @@ Checked against `runelite-parent-1.13.6`, `runelite-client/src/main/java/net/run
 | `--sessionfile`; a relative path resolves under `~/.runelite` | `RuneLite.java:190-193`, `:392-408` |
 
 Not verified: whether Gradle's `run --args` replaces or appends to the args in
-`build.gradle`. The loader passes the full set (`--developer-mode --debug
---sessionfile ...`), which is correct either way. Nothing here has been run
-against a live client yet: see the test plan in the PR.
+`build.gradle`. The loader passes the full set (`--developer-mode --sessionfile
+...`, plus `--debug` when requested), which is correct either way. Nothing here
+has been run against a live client yet: see the test plan in the PR.
 
 ### Tests
 
 ```sh
 bash tests/dev-loader.test.sh            # ONLY=test_name to run one, TRACE=file for bash -x
+bash tests/perf-summary.test.sh          # JFR summary + live streaming tests
 ```
 
 Temp HOME, fake plugin repos with a bare `origin`, and fakes for `gradlew`,
 `fzf`, `gh`, `pgrep`, `pbcopy` and `staypoint`. Passes on macOS `/bin/bash`
 3.2 and on Homebrew bash 5.
+
+## The ship-dev profile
+
+`scripts/build-ship-dev-profile.sh` builds one RuneLite profile, `ship-dev`,
+so every plugin we build is on and configured the way the Board runs it:
+
+- **Our plugins** (GIM Utilities, Combat & Skilling Vitals, Quest Route, Bank
+  Views, Return Sets, Player Compare, Build Guard): every key of their config
+  groups, plus their on/off keys, from the Board's export. All forced ON. The
+  group names are read from each plugin's `@ConfigGroup` source, not hardcoded.
+- **Everything else** (core RuneLite, Hub plugins, keybinds, layout): from the
+  base profile, the other player's export. With no `--base`, the Board's own.
+- **GIM Discord webhook keys are included** (Board's choice).
+- **Override:** Combat & Skilling Vitals "Follow game volume"
+  (`alertFollowGameVolume`) = off.
+- **Never copied** (names listed, values never printed): the `rsprofile` group
+  (display name, account hash, type), every `<group>.rsprofile.<id>.<key>`
+  account-scoped key, and, outside our plugins' groups, any key whose last
+  segment looks like a credential (password, token, secret, session, login,
+  username, email...). RuneLite itself stores no password or token as a config
+  key; the pattern guards Hub plugins. It is not applied inside our own groups,
+  so settings like `skillingSessionCount`, `skillingSessionReset` and
+  `autoResetSession` are kept.
+- **`pairingToken` is excluded** even though it sits in one of our plugins: it is
+  a pairing secret, not a setting. Re-pair on the new profile. The list is
+  `OUR_SECRET_KEYS` in the script.
+
+```sh
+# see counts per group and every excluded key name; writes nothing
+scripts/build-ship-dev-profile.sh --board /Users/Shared/RuneLite/GroupShip.properties --dry-run
+
+# build; add --base <groupmate>.properties once it arrives
+scripts/build-ship-dev-profile.sh --board /Users/Shared/RuneLite/GroupShip.properties
+```
+
+Output is `~/.runelite/ship-dev/ship-dev.properties` (folder 700, file 600). It
+holds the webhooks, so the script refuses any `--out-dir` under `/Users/Shared`
+or inside `DEV_LOADER_SHARE_DIR` / `RL_SHARE_DIR`. Import: Profiles -> Import,
+pick the file, switch to `ship-dev`.
+
+| Fact | Source (runelite/runelite master) |
+| --- | --- |
+| Plugin on/off key = `runelite.<configName, else class simple name, lower case>` | `plugins/PluginManager.java` `setPluginEnabled`; `RuneLiteConfig.GROUP_NAME = "runelite"` |
+| `rsprofile` group, `displayName`, `accountHash`, `type`; scoped key `<group>.rsprofile.<id>.<key>` | `config/ConfigManager.java` `RSPROFILE_*`, `getWholeKey` |
+
+Not verified: the exact wording of RuneLite's Profiles import button, and that
+the imported profile takes its name from the file name. Nothing here has been
+run against a live client or the Board's real export: the run sandbox could not
+read the Board's profile or the plugin repos.
+
+```sh
+bash tests/build-ship-dev-profile.test.sh
+```
 
 ## Licence
 

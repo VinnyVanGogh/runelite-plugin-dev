@@ -9,6 +9,31 @@ description: Use when submitting a RuneLite plugin to the Plugin Hub, or when tr
 
 Run `scripts/preflight.sh --build` first. Everything below assumes it passes.
 
+## 0. Required before any push: current docs, fresh screenshots
+
+**Board 2026-11-21: no Hub submission (or update) goes out until the README and
+SETUP.md describe the version being submitted and the screenshots were retaken
+for it.** Mechanically:
+
+```sh
+python3 tools/hub_ready.py .     # exit 0 required; prints a numbered fix list
+```
+
+It fails when a README/SETUP image is missing or older than the last commit
+touching a `*Panel*` / `*Overlay*` class, when a doc names a config key that is
+not a `keyName` in the `@ConfigGroup` interface, or when a panel tab
+(`addTab("X"` / `new MaterialTab("X"`) has no `docs/images/*x*` screenshot.
+Paste its output in the PR / task comment.
+
+Retake the shots with **computer use** where the run has it: `./gradlew run` on
+the Board's Mac, log in via the saved launcher session, open each panel tab and
+overlay state, capture, crop, save to `docs/images/<tab-slug>.png`. Request
+access to the RuneLite/Java app only. Placeholder names only (`GIM1`, `GIM2`);
+crop or redact anything else. **Never automate game input**. Computer use here
+only drives the RuneLite window and takes screenshots. No computer use in the
+run: write a numbered shot list (where to stand, what to open, file name) to
+`docs/screenshots-todo.md` for the Board and stop; do not submit.
+
 ## 1. The manifest
 
 The Hub repo holds one file per plugin at `plugins/<slug>`, no extension:
@@ -63,6 +88,8 @@ commits to fix problems rather than opening a fresh PR.
 - [ ] Any third-party network call (a Discord webhook, an API that is not
       RuneLite's) carries **`warning=`** in the Hub manifest as well as the
       `@ConfigItem` warning string. See `references/manifest.md`.
+- [ ] **`python3 tools/hub_ready.py .` passes**: README and SETUP.md current,
+      screenshots retaken for this version, every panel tab shown (section 0)
 - [ ] README short (what a player sees, settings, limits); setup and building
       in `SETUP.md`. Walkthrough text that names panel sections or buttons is
       checked by a test (Combat Vitals `PanelLayoutTest`).

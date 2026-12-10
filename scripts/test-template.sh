@@ -24,7 +24,7 @@ bad()  { printf '  FAIL  %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
 
 printf 'scaffolding into %s\n' "$PLUGIN"
 "$HERE/new-plugin.sh" "Template Check" --dir "$PLUGIN" --author "Template Test" \
-	--with overlay,stats,pure-logic,storage --runelite "$VERSION" --no-git >"$WORK/scaffold.log" 2>&1 \
+	--with overlay,stats,pure-logic,storage,report-bug --runelite "$VERSION" --no-git >"$WORK/scaffold.log" 2>&1 \
 	|| { cat "$WORK/scaffold.log"; exit 1; }
 git -C "$PLUGIN" init -q
 git -C "$PLUGIN" add -A
@@ -33,9 +33,11 @@ gradle_build() { (cd "$PLUGIN" && ./gradlew build --no-daemon --console=plain) >
 
 if gradle_build; then ok "fresh scaffold builds green"; else bad "fresh scaffold build"; tail -40 "$WORK/build.log"; fi
 
-for f in tools/tokens.py SETUP.md SCENARIOS.md src/test/java/com/templatetest/templatecheck/HubRulesTest.java \
+for f in tools/tokens.py tools/hub_ready.py SETUP.md SCENARIOS.md src/test/java/com/templatetest/templatecheck/HubRulesTest.java \
 	src/test/java/com/templatetest/templatecheck/scenarios/ScenarioHarnessTest.java \
-	src/test/resources/scenarios/01-bank-visit.json; do
+	src/test/resources/scenarios/01-bank-visit.json \
+	gradle/perf.gradle docs/PERFORMANCE.md src/main/java/com/templatetest/templatecheck/PerfProbe.java \
+	src/test/java/com/templatetest/templatecheck/PerfKitTest.java; do
 	[ -e "$PLUGIN/$f" ] && ok "scaffold ships $f" || bad "scaffold is missing $f"
 done
 

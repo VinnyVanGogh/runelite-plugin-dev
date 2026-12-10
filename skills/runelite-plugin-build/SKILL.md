@@ -40,7 +40,9 @@ What the script does that matters:
 - vendors the Hub scripts into `scripts/` so they work with no shared paths;
 - sets `@PluginDescriptor(internalName)` so the Filepath API works;
 - ships `HubRulesTest`, which fails `./gradlew build` on `java.io.File`,
-  `RUNELITE_DIR`, `getResource(`, reflection, subprocesses and class loading;
+  `RUNELITE_DIR`, `getResource(`, reflection, subprocesses and class loading,
+  and on any string literal the RuneLite font cannot draw (a broken-box glyph;
+  `// glyph-ok` on the line opts out a literal that is never displayed);
 - ships `tools/tokens.py` (the Hub's automatic review skips plugins over 200k
   tokens) and `SETUP.md`, and gitignores agent files.
 
@@ -120,6 +122,14 @@ be run without a person.
 `./gradlew run` launches a developer client. **Do not attempt to verify
 in-game behaviour, and never automate game input** — it violates Jagex's
 third-party client guidelines and risks the user's account.
+
+**Performance is part of done.** Every scaffold carries the perf kit
+(`scripts/add-perf.sh` retrofits an older plugin): `PerfProbe` calls around
+tick handlers, subscribers, overlay `render`, panel rebuilds and lookup queues;
+a `*PerfTest` extending `PerfHarness` per heavy path with made-up fixture data;
+`./gradlew runLowEnd` (2 CPUs, small heap) and `./gradlew perfReport` before
+declaring done. Budgets: 1 ms avg / 5 ms max client thread per tick, 0.5 ms p95
+overlay, 100 ms stall. See the plugin's `docs/PERFORMANCE.md`.
 
 So, when a change is done:
 

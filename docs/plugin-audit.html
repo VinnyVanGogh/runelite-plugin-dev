@@ -1,0 +1,169 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plugin audit: installed vs ours</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#f6f7f9;color:#1a1d21}
+main{max-width:1200px;margin:0 auto;padding:24px}
+h1{margin:0 0 4px}h2{margin-top:32px}
+.sub{color:#5a6270}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.chip{padding:4px 12px;border-radius:999px;border:1px solid #c9ced6;background:#fff;cursor:pointer;font:inherit}
+.chip[aria-pressed=true]{background:#1a1d21;color:#fff}
+input{padding:6px 10px;border:1px solid #c9ced6;border-radius:6px;min-width:240px;font:inherit}
+table{border-collapse:collapse;width:100%;background:#fff;margin-top:8px}
+th,td{border:1px solid #e2e5ea;padding:6px 10px;text-align:left;vertical-align:top}
+th{background:#eceff3}
+.s{font-weight:600;padding:2px 8px;border-radius:4px;white-space:nowrap}
+.REPLACED{background:#d4f4dd;color:#0b5a1f}
+.PENDING{background:#fdeccd;color:#7a4b00}
+.OVERLAP{background:#d9e8fb;color:#0d3f7a}
+.NOTCOVERED{background:#e7e9ee;color:#3b4350}
+.card{background:#fff;border:1px solid #e2e5ea;border-radius:8px;padding:12px 16px}
+@media (prefers-color-scheme:dark){body{background:#14161a;color:#e8eaed}.card,table{background:#1c1f24}
+th{background:#262a31}th,td,.card{border-color:#343a43}.chip,input{background:#1c1f24;color:#e8eaed;border-color:#343a43}
+.chip[aria-pressed=true]{background:#e8eaed;color:#14161a}.sub{color:#9aa3b0}}
+</style></head><body><main>
+<h1>Plugin audit: installed plugins vs ours</h1>
+<p class="sub">Audit date 2026-11-19. Names only; no profile settings or credentials were read.</p>
+<div class="card"><h2 style="margin-top:0">Uninstall today</h2><p class="sub">Covered by one of ours now. Confirm in game first.</p><ul>
+<li><b>monster-hp-percentage</b> &rarr; Combat &amp; Skilling Vitals. None found.</li>
+<li><b>remaining-casts</b> &rarr; Combat &amp; Skilling Vitals. Standalone &#x27;casts left&#x27; overlay, separate from splashing, is RUNELITE-436 (in progress). Confirm in game before uninstalling.</li>
+<li><b>fishing-notifier</b> &rarr; Combat &amp; Skilling Vitals. Unverified: Hub page not re-read for any niche option. Confirm in game.</li>
+</ul></div>
+<h2>Replace-and-uninstall candidates</h2>
+<p class="sub">The Board has said these go. Not uninstallable until the covering task lands.</p><ul>
+<li><b>rogues-den</b> (Hub) &rarr; Combat &amp; Skilling Vitals: RUNELITE-464 (in progress): thieving parity.</li>
+<li><b>varlamore-house-thieving</b> (Hub) &rarr; Combat &amp; Skilling Vitals: RUNELITE-464 (in progress). MIT licence: credit if code is reused.</li>
+<li><b>star-calling-assist</b> (Hub) &rarr; Combat &amp; Skilling Vitals: RUNELITE-461 (todo): stars card, next-stars list, click-to-hop. Opt-in Star Miners feed per RUNELITE-360 (config warning, user key, no client.hopToWorld).</li>
+<li><b>gotr-leech</b> (Hub) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo): runecrafting suite.</li>
+<li><b>guardians-of-the-rift-optimizer</b> (Hub) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>Mining</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: Rock/ore highlights and respawn timers: RUNELITE-461 (todo).</li>
+<li><b>Blast Mine</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: Not named in RUNELITE-461&#x27;s title. Suggested task S1. (Blast Furnace pump checks, RUNELITE-178, are a different feature.)</li>
+<li><b>Motherlode Mine</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: RUNELITE-461 (todo): Motherlode readouts.</li>
+<li><b>Woodcutting</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: Full Forestry and woodcutting parity: RUNELITE-451 (in progress).</li>
+<li><b>Runecraft</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo): runecrafting suite.</li>
+<li><b>Kourend Library</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>Pyramid Plunder</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: RUNELITE-464 (in progress).</li>
+<li><b>Rogues&#x27; Den</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: RUNELITE-464 (in progress).</li>
+<li><b>Timers &amp; Buffs</b> (Built-in) &rarr; Combat &amp; Skilling Vitals: RUNELITE-464 (in progress): thieving buffs.</li>
+<li><b>easy-empty</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>zom-dense-essence</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>rc-lap-tracker</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>gotr-autopilot</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo). Check the name: an autopilot may automate input, which is never built (CLAUDE.md).</li>
+<li><b>pneck-reminder</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>rc-pouch-usage</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>immersive-skilling</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>gotr-progress-bar</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+<li><b>zmi-helper</b> (Hub (named by Board)) &rarr; Combat &amp; Skilling Vitals: RUNELITE-467 (todo).</li>
+</ul>
+<h2>Audit table</h2>
+<div class="chips">
+<button class="chip" data-f="ALL" aria-pressed="true">All (67)</button>
+<button class="chip" data-f="REPLACED" aria-pressed="false">REPLACED (3)</button>
+<button class="chip" data-f="PENDING" aria-pressed="false">PENDING (23)</button>
+<button class="chip" data-f="OVERLAP" aria-pressed="false">OVERLAP (7)</button>
+<button class="chip" data-f="NOT COVERED" aria-pressed="false">NOT COVERED (34)</button>
+<input id="q" placeholder="Filter by name, plugin or task" aria-label="Filter"></div>
+<table id="audit"><thead><tr><th>Installed plugin</th><th>Kind</th><th>Status</th><th>Our plugin</th><th>Features covered</th><th>Gaps / task</th></tr></thead><tbody>
+<tr data-s="REPLACED"><td><b>monster-hp-percentage</b></td><td>Hub</td><td><span class="s REPLACED">REPLACED</span></td><td>Combat &amp; Skilling Vitals</td><td>Monster HP as %, hitpoints or both; separate rules for bosses vs normal NPCs.</td><td>None found.</td></tr>
+<tr data-s="REPLACED"><td><b>remaining-casts</b></td><td>Hub</td><td><span class="s REPLACED">REPLACED</span></td><td>Combat &amp; Skilling Vitals</td><td>Splashing overlay with timer and everything Remaining Casts does (RUNELITE-348, done).</td><td>Standalone &#x27;casts left&#x27; overlay, separate from splashing, is RUNELITE-436 (in progress). Confirm in game before uninstalling.</td></tr>
+<tr data-s="REPLACED"><td><b>fishing-notifier</b></td><td>Hub</td><td><span class="s REPLACED">REPLACED</span></td><td>Combat &amp; Skilling Vitals</td><td>Stopped-fishing and spot-moved alerts, catchable-fish icons, fishing badge with session counts (idle alerts).</td><td>Unverified: Hub page not re-read for any niche option. Confirm in game.</td></tr>
+<tr data-s="PENDING"><td><b>rogues-den</b></td><td>Hub</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-464 (in progress): thieving parity.</td></tr>
+<tr data-s="PENDING"><td><b>varlamore-house-thieving</b></td><td>Hub</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-464 (in progress). MIT licence: credit if code is reused.</td></tr>
+<tr data-s="PENDING"><td><b>star-calling-assist</b></td><td>Hub</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-461 (todo): stars card, next-stars list, click-to-hop. Opt-in Star Miners feed per RUNELITE-360 (config warning, user key, no client.hopToWorld).</td></tr>
+<tr data-s="PENDING"><td><b>gotr-leech</b></td><td>Hub</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo): runecrafting suite.</td></tr>
+<tr data-s="PENDING"><td><b>guardians-of-the-rift-optimizer</b></td><td>Hub</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="OVERLAP"><td><b>herblorerecipes</b></td><td>Hub</td><td><span class="s OVERLAP">OVERLAP</span></td><td>Combat &amp; Skilling Vitals</td><td>Herblore skilling badge (RUNELITE-168, done).</td><td>Recipe lookup list not covered. Suggested task S6.</td></tr>
+<tr data-s="OVERLAP"><td><b>party-panel</b></td><td>Hub</td><td><span class="s OVERLAP">OVERLAP</span></td><td>GIM Utilities</td><td>Member cards, banks, stats and drops over RuneLite Party.</td><td>Not a replacement: Party Panel is the generic party UI. Keep it.</td></tr>
+<tr data-s="OVERLAP"><td><b>bank-value-tracker</b></td><td>Hub</td><td><span class="s OVERLAP">OVERLAP</span></td><td>Bank Views</td><td>Bank grouped by stack-value tiers and alch tiers.</td><td>No value history or over-time tracking. Suggested task S3.</td></tr>
+<tr data-s="OVERLAP"><td><b>bank-xp-value</b></td><td>Hub</td><td><span class="s OVERLAP">OVERLAP</span></td><td>Quest Route / GIM Utilities</td><td>Banked XP work is planned (task-51ab0f29).</td><td>Not shipped. Suggested task S4 if task-51ab0f29 is not enough.</td></tr>
+<tr data-s="OVERLAP"><td><b>bank-tag-layouts</b></td><td>Hub</td><td><span class="s OVERLAP">OVERLAP</span></td><td>Bank Views, Return Sets</td><td>Export a setup as a Bank Tag with a layout, written through the Bank Tags API.</td><td>No layout editor. Keep the Hub plugin for hand-made layouts.</td></tr>
+<tr data-s="OVERLAP"><td><b>bank-tag-generation</b></td><td>Hub</td><td><span class="s OVERLAP">OVERLAP</span></td><td>Bank Views, Return Sets</td><td>Generate a bank tag from a combat setup or return set.</td><td>Other generation sources not covered. Unverified against the Hub page.</td></tr>
+<tr data-s="OVERLAP"><td><b>tictac7x-charges</b></td><td>Hub</td><td><span class="s OVERLAP">OVERLAP</span></td><td>Return Sets</td><td>Return Sets reads charges for a minimum-charge pre-flight check only (planned).</td><td>Not a replacement: 100+ charged items. Suggested task S5 for jewellery break alerts.</td></tr>
+<tr data-s="NOT COVERED"><td><b>birdhouse-status</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Farm run timers sit in RUNELITE-363 (blocked).</td></tr>
+<tr data-s="NOT COVERED"><td><b>green-thumb</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Farming. Same home as birdhouse timers: RUNELITE-363 (blocked).</td></tr>
+<tr data-s="NOT COVERED"><td><b>prayer-markers</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>RUNELITE-363 (blocked). Check R22 before building.</td></tr>
+<tr data-s="NOT COVERED"><td><b>customizable-xp-drops</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Stacked level-ups sit in RUNELITE-337 (todo). Not a full XP-drop customiser.</td></tr>
+<tr data-s="NOT COVERED"><td><b>quest-helper</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>Quest Route (complements)</td><td>Quest Route plans routes and shop runs and hands paths to Shortest Path.</td><td>Quest Helper does step-by-step in-game guidance. Keep it.</td></tr>
+<tr data-s="NOT COVERED"><td><b>shortest-path</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>Quest Route (uses it)</td><td>Quest Route sends trips to it over PluginMessage.</td><td>Keep it. Ours depends on it.</td></tr>
+<tr data-s="NOT COVERED"><td><b>fight-cave-waves</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Boss mechanics: RUNELITE-360 marks active helpers forbidden (R22).</td></tr>
+<tr data-s="NOT COVERED"><td><b>spawnpredictor</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>R22: do not build.</td></tr>
+<tr data-s="NOT COVERED"><td><b>dt2-mistake-tracker</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>R22: boss mechanics, do not build.</td></tr>
+<tr data-s="NOT COVERED"><td><b>tob-utilities</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>R22: raid mechanics, do not build.</td></tr>
+<tr data-s="NOT COVERED"><td><b>tobqol</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>R22: raid mechanics, do not build.</td></tr>
+<tr data-s="NOT COVERED"><td><b>vardorvis-projectiles</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>R22: boss mechanics, do not build.</td></tr>
+<tr data-s="NOT COVERED"><td><b>totem-fletching</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Auburnvale session overlay. Candidate for the skilling badge. Suggested task S7.</td></tr>
+<tr data-s="NOT COVERED"><td><b>kitten-tracker</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>117hd</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>GPU renderer, out of scope.</td></tr>
+<tr data-s="NOT COVERED"><td><b>better-npc-highlight</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>clue-steps</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>corner-tile-indicators</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>fuzzy-bank-search</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>menu-swapper-extended</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Menu swaps are R24-sensitive. Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>slash-swapper</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned. Build Guard has an attack-style warning only.</td></tr>
+<tr data-s="NOT COVERED"><td><b>shift-remapping</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>no-player-use</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>normal-ancient-teleports</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>quick-prayer-preview</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>resizable-chat</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>rl-weather</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>rainbow-rave</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>ultimate-nmz</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>world-location</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>zom-combat-level-muting</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>aqp-finder</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Unverified: Hub page not read. Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>catvrat</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Unverified: Hub page not read. Not planned.</td></tr>
+<tr data-s="NOT COVERED"><td><b>eventsapi</b></td><td>Hub</td><td><span class="s NOTCOVERED">NOT COVERED</span></td><td>-</td><td>-</td><td>Unverified: Hub page not read. Not planned.</td></tr>
+<tr data-s="PENDING"><td><b>Mining</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Mining is in the unified skilling badge today (session counts, XP/h).</td><td>Rock/ore highlights and respawn timers: RUNELITE-461 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>Blast Mine</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>Not named in RUNELITE-461&#x27;s title. Suggested task S1. (Blast Furnace pump checks, RUNELITE-178, are a different feature.)</td></tr>
+<tr data-s="PENDING"><td><b>Motherlode Mine</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-461 (todo): Motherlode readouts.</td></tr>
+<tr data-s="PENDING"><td><b>Woodcutting</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Woodcutting in the unified badge; bird nest alerts and Forestry reward summaries.</td><td>Full Forestry and woodcutting parity: RUNELITE-451 (in progress).</td></tr>
+<tr data-s="PENDING"><td><b>Runecraft</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Runecraft in the unified badge; degraded essence pouch capacities.</td><td>RUNELITE-467 (todo): runecrafting suite.</td></tr>
+<tr data-s="PENDING"><td><b>Kourend Library</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>Pyramid Plunder</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-464 (in progress).</td></tr>
+<tr data-s="PENDING"><td><b>Rogues&#x27; Den</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-464 (in progress).</td></tr>
+<tr data-s="PENDING"><td><b>Timers &amp; Buffs</b></td><td>Built-in</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Own-buff expiry alerts are in the RUNELITE-363 backlog.</td><td>RUNELITE-464 (in progress): thieving buffs.</td></tr>
+<tr data-s="PENDING"><td><b>easy-empty</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>zom-dense-essence</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>rc-lap-tracker</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>gotr-autopilot</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo). Check the name: an autopilot may automate input, which is never built (CLAUDE.md).</td></tr>
+<tr data-s="PENDING"><td><b>pneck-reminder</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>rc-pouch-usage</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>immersive-skilling</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>gotr-progress-bar</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+<tr data-s="PENDING"><td><b>zmi-helper</b></td><td>Hub (named by Board)</td><td><span class="s PENDING">PENDING</span></td><td>Combat &amp; Skilling Vitals</td><td>Nothing shipped yet.</td><td>RUNELITE-467 (todo).</td></tr>
+</tbody></table>
+<h2>Also covered if you have these built-ins on</h2>
+<p class="sub">Combat &amp; Skilling Vitals covers these per its README. Not confirmed as enabled.</p><table><tbody>
+<tr><td><b>Opponent Information</b></td><td>Corner target-health panel and PvP stat comparison.</td></tr>
+<tr><td><b>NPC Aggression Timer</b></td><td>10-minute countdown and optional safe-zone lines.</td></tr>
+<tr><td><b>Status Bars</b></td><td>Side pillars for target health, XP and inventory fill.</td></tr>
+<tr><td><b>Boosts Information</b></td><td>Boost drain timer and source label in the skilling badge.</td></tr>
+<tr><td><b>Idle Notifier</b></td><td>Activity-aware stopped-gathering and Make-X alerts.</td></tr>
+</tbody></table>
+<h2>Gaps as suggested tasks</h2><table><thead><tr><th>#</th><th>Suggested task</th><th>Plugin</th><th>Why</th><th>Existing task</th></tr></thead><tbody>
+<tr><td>S1</td><td>Blast Mine readouts in the skilling badge</td><td>Combat &amp; Skilling Vitals</td><td>Board wants the built-in Blast Mine gone; no task names it.</td><td>none; fold into RUNELITE-461 or file separately</td></tr>
+<tr><td>S2</td><td>Finish PENDING rows, then re-run this audit</td><td>all</td><td>Each PENDING row flips to REPLACED when RUNELITE-451, 461, 464, 467 land.</td><td>RUNELITE-451, 461, 464, 467</td></tr>
+<tr><td>S3</td><td>Bank value history</td><td>Bank Views</td><td>bank-value-tracker tracks value over time; Bank Views is a snapshot.</td><td>none</td></tr>
+<tr><td>S4</td><td>Banked XP in the bank</td><td>Quest Route / GIM Utilities</td><td>bank-xp-value has no replacement yet.</td><td>task-51ab0f29</td></tr>
+<tr><td>S5</td><td>Jewellery break alerts and charge pre-flight</td><td>Combat &amp; Skilling Vitals / Return Sets</td><td>Partial answer to tictac7x-charges; RUNELITE-360 Tier 1 #3 and Tier 2 #9.</td><td>none</td></tr>
+<tr><td>S6</td><td>Herblore recipe lookup</td><td>Combat &amp; Skilling Vitals</td><td>Covers herblorerecipes.</td><td>none</td></tr>
+<tr><td>S7</td><td>Totem Fletching session overlay</td><td>Combat &amp; Skilling Vitals</td><td>RUNELITE-360 #25.</td><td>none</td></tr>
+<tr><td>S8</td><td>Re-read the Hub pages marked Unverified</td><td>audit</td><td>aqp-finder, catvrat, eventsapi and niche options of fishing-notifier.</td><td>none</td></tr>
+</tbody></table>
+<h2>Method and limits</h2><ul>
+<li>Source of the installed list: the Board pasted the names from runelite-plugins.sh list GroupShip (names only). This run read no RuneLite profile, settings or credentials.</li>
+<li>Which built-ins are enabled was not readable without secrets. The Board named the built-ins to replace; the rest are listed in the &#x27;also covered&#x27; table.</li>
+<li>Coverage claims come from our READMEs and RUNELITE-346 / RUNELITE-360 / task titles. No Hub page was re-fetched this run, so &#x27;Unverified&#x27; rows are marked.</li>
+<li>Nothing was verified in game. Confirm each REPLACED plugin in game before uninstalling it.</li>
+<li>The scan RUNELITE-360 lives on branch staypoint/task-69784206 (docs/research/plugin-idea-scan-2026-11.md), not yet on main.</li>
+</ul></main><script>
+const rows=[...document.querySelectorAll('#audit tbody tr')];let f='ALL';
+const q=document.getElementById('q');
+function apply(){const t=q.value.toLowerCase();rows.forEach(r=>{
+ r.hidden=!((f==='ALL'||r.dataset.s===f)&&r.textContent.toLowerCase().includes(t));});}
+document.querySelectorAll('.chip').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('.chip').forEach(x=>x.setAttribute('aria-pressed','false'));
+ b.setAttribute('aria-pressed','true');f=b.dataset.f;apply();});
+q.oninput=apply;
+</script></body></html>

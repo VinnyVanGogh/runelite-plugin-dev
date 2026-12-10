@@ -21,6 +21,11 @@ the module is *for* and what was deliberately left out.
 | `storage` | GIM Utilities `PluginFiles` / `GroupService.dataFile`: the Filepath API (`a4394ac`) |
 | `scenarios` (in **core**, every plugin) | GIM `src/test/.../scenarios/`, plus Paste JSON, saved scenarios and realistic built-ins; see `core/SCENARIOS.md` |
 
+| `report-bug` | new (RUNELITE-500): "Report a bug" settings switch, copy-ready Markdown report, opens Discord `#bug-reports`; no network from the plugin |
+
+Not a module but always on: `template/perf/` (the performance kit, lesson 15),
+applied to every scaffold by `scripts/add-perf.sh`.
+
 Every lesson behind these, with citations, is in `../../LESSONS.md`.
 
 ## Next, in rough order of how often they come up

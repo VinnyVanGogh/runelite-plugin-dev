@@ -19,6 +19,7 @@
 
 - Don't scan the entire scene every tick or frame. Use events such as object and npc (de)spawn to track what you care about and maintain your own collection.
 - Keep the computations in Overlays, which are run each frame, to a minimum.
+- **Performance budgets are part of done** (`docs/PERFORMANCE.md`): client thread under 1 ms average / 5 ms maximum per tick, overlay under 0.5 ms at p95, event-thread stall under 100 ms. Wrap every GameTick handler, event subscriber, overlay `render`, panel rebuild and lookup queue in `PerfProbe`, add a `*PerfTest` (extends `PerfHarness`) for each heavy path, and check `./gradlew runLowEnd` / `perfReport` before calling a change done. Monitoring code lives in `src/test` only: `java.lang.management` in `src/main` fails `HubRulesTest`.
 
 ## API Usage
 
@@ -63,6 +64,7 @@
 ## Resources & Assets
 
 - Load resources with `getResourceAsStream`, never `getResource`, even to check a resource exists: the plugin runs from inside a jar. `HubRulesTest` fails the build on `getResource(`.
+- **Only draw glyphs the RuneLite font has.** RuneLite renders all Swing text in the RuneScape font, which lacks emoji, gears, arrows and most symbols: they show as a broken box. `HubRulesTest.stringLiteralsOnlyUseGlyphsTheRuneLiteFontDraws` checks every string literal in `src/main` with `FontManager.getRunescapeFont().canDisplayUpTo` and fails naming the file, line and string. Use ASCII words or a bundled icon instead. A literal never shown in Swing may carry `// glyph-ok` on its line. Every plugin inherits this because the test ships in the template.
 
 - Optimize icon PNGs. Java loads images at full resolution in memory (`width × height × 4` bytes), so a seemingly small file can use significant memory.
 - Ensure PNGs are actually PNGs — do not rename JPEGs or ICOs to `.png`.

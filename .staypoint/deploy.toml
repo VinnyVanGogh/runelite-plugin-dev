@@ -1,0 +1,6 @@
+# runelite-plugin-dev is a toolchain, not a running service: scaffold script,
+# template, skills and docs. Nothing is built, installed or restarted when a
+# change merges to main. Plugins scaffolded from it live in their own repos
+# under ~/Documents/dev/runelite_plugins/ and ship via the RuneLite Plugin Hub.
+deploy = "none"
+reason = "Toolchain repo (scripts, template, skills, docs): no service, host or artifact to deploy on merge. Plugins built from it deploy through the RuneLite Plugin Hub from their own repos."
