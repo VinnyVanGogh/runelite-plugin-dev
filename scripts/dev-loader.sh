@@ -19,13 +19,20 @@
 #   scripts/dev-loader.sh --merge-all      test, rebase and squash-merge every open PR, no AI
 #
 # --merge-all (also [m] at the unmerged-work prompt) works through every
-# plugin (or --plugins), oldest PR first. Drafts are skipped. A PR that is
-# behind or conflicting gets `gh pr update-branch --rebase`; each PR head is
-# tested with ./gradlew test, then merged with `gh pr merge --squash
-# --match-head-commit <tested sha>`. Failing tests never merge. Nothing is
+# plugin (or --plugins), oldest PR first. Skipped and listed, never merged:
+# drafts, PRs not based on main, PRs named in .merge-hold (repo:pr per line),
+# every PR of a repo whose origin is under github.com/runelite/, and PRs whose
+# mergeable is still UNKNOWN after one re-read (5s later). A PR that is behind
+# or conflicting gets the REST update-branch call (merge of main into the PR
+# branch, pinned with expected_head_sha); each PR head is tested with
+# ./gradlew test, then squash-merged over REST, pinned with `sha` to the tested
+# head (GitHub answers 409 when the head moved: reported, never retried).
+# Writes use `gh api -X PUT`, not `gh pr merge`: GitHub refuses the GraphQL
+# mutations for this account. Failing tests never merge. Nothing is
 # force-pushed: a PR that still conflicts becomes one StayPoint fix task.
 # Steps go to ~/.runelite/dev-loader/merge-all-<time>.jsonl, then a summary.
-# --dry-run prints what each PR would get and changes nothing.
+# --dry-run prints what each PR would get (and the held list) and makes no
+# write call.
 #
 # What it does, in order:
 #   1. Refuses while any RuneLite client is open: both would write the same
@@ -711,10 +718,25 @@ prompt_unmerged() {
 
 # ---------------------------------------------------------------- merge all
 # [m] Merge all / --merge-all: test and merge every open PR, no AI. Never
-# force-pushes; a PR that still conflicts after `gh pr update-branch --rebase`
+# force-pushes; a PR that still conflicts after the REST update-branch call
 # becomes one StayPoint fix task. Merges are pinned to the head that was tested.
+#
+# Every write goes through the REST API (`gh api -X PUT repos/O/R/pulls/N/...`):
+# GitHub refuses the GraphQL mutations behind `gh pr merge` and
+# `gh pr update-branch` for this account. Both calls carry the head sha
+# (`sha` on merge, `expected_head_sha` on update-branch), so a head that moved
+# is a 409/422 from GitHub, reported and never retried.
+#
+# Never touched: draft PRs, PRs not based on main, PRs listed in .merge-hold,
+# and any repo whose origin is under github.com/runelite/.
 
 MERGE_ORG="${DEV_LOADER_TASK_ORG:-RuneLite}"
+# One `repo:pr` per line (repo is the checkout's directory name; `repo:*` holds
+# every PR of that repo); `#` starts a comment. Held PRs are listed, not merged.
+MERGE_HOLD="${DEV_LOADER_MERGE_HOLD:-$REPO_ROOT/.merge-hold}"
+UNKNOWN_WAIT="${DEV_LOADER_UNKNOWN_WAIT:-5}"  # seconds before the one re-read of mergeable=UNKNOWN
+REBASE_WAIT="${DEV_LOADER_REBASE_WAIT:-30}"   # seconds to wait for GitHub's async update-branch to move the head
+MERGE_SLUG=""                                 # owner/repo of the repo being worked, for the REST paths
 MERGE_PR_FIELDS='.[] | [.number, .isDraft, .mergeable, .mergeStateStatus, .headRefOid, .baseRefName, .createdAt, .headRefName, .title] | @tsv'
 MERGE_ROWS=""
 MERGE_LOG=""
@@ -734,20 +756,61 @@ merge_prs() { (cd "$1" && gh pr list --state open --limit 100 \
 
 pr_head() { (cd "$1" && gh pr view "$2" --json headRefOid --jq .headRefOid); }
 
-conflict_files() { # conflict_files <repo> <pr> <sha>: files that would conflict with origin/main
+pr_state() { # pr_state <repo> <pr>: mergeable<TAB>mergeStateStatus<TAB>head, read fresh
+	(cd "$1" && gh pr view "$2" --json mergeable,mergeStateStatus,headRefOid --jq '[.mergeable, .mergeStateStatus, .headRefOid] | @tsv')
+}
+
+repo_slug() { (cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner); }
+
+gh_put() { # gh_put <repo> <endpoint> [-f k=v]...: a REST PUT; failure text on stdout, one line, trimmed
+	local repo=$1 out rc
+	shift
+	out=$(cd "$repo" && gh api -X PUT "$@" 2>&1)
+	rc=$?
+	out=$(printf '%s' "$out" | tr '\n\t' '  ')
+	printf '%s' "${out:0:200}"
+	return $rc
+}
+
+is_held() { # is_held <repo dir> <pr>: is repo:pr (or repo:*) in the hold file
+	local name=${1##*/} line
+	[ -f "$MERGE_HOLD" ] || return 1
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=$(printf '%s' "${line%%#*}" | tr -d '[:space:]')
+		case "$line" in "$name:$2" | "$name:*") return 0 ;; esac
+	done < "$MERGE_HOLD"
+	return 1
+}
+
+list_holds() { # the hold file's live entries, for --dry-run
+	local line
+	[ -f "$MERGE_HOLD" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=$(printf '%s' "${line%%#*}" | tr -d '[:space:]')
+		[ -z "$line" ] || say "  held: $line"
+	done < "$MERGE_HOLD"
+}
+
+is_runelite_origin() { # is_runelite_origin <repo dir>: origin is under github.com/runelite/ (https or ssh)
+	local url
+	url=$(git -C "$1" config --get remote.origin.url 2>/dev/null | tr '[:upper:]' '[:lower:]')
+	case "$url" in *github.com[:/]runelite/*) return 0 ;; esac
+	return 1
+}
+
+conflict_files() { # conflict_files <repo> <pr> <sha>: files that would conflict with origin/main, space separated; empty when none
 	local out
 	git -C "$1" fetch --quiet origin "pull/$2/head" 2>/dev/null # the head may not be a local object yet
 	set -- "$1" "$3"
 	out=$(git -C "$1" merge-tree --write-tree --name-only --no-messages "$(main_ref "$1")" "$2" 2>/dev/null | sed '1d; /^$/,$d')
-	printf '%s' "${out:-unknown (see the PR)}" | tr '\n' ' '
+	printf '%s' "$out" | tr '\n' ' '
 }
 
-conflict_task() { # conflict_task <repo> <pr> <title> <sha>: exactly one fix task for a PR that will not rebase
-	local repo=$1 pr=$2 title=$3 sha=$4 files brief
-	files=$(conflict_files "$repo" "$pr" "$sha")
+conflict_task() { # conflict_task <repo> <pr> <title> <files>: exactly one fix task for a PR that will not update
+	local repo=$1 pr=$2 title=$3 files=$4 brief
 	brief="# Fix conflicts on PR #$pr: $title
 
-The dev loader's Merge all could not rebase PR #$pr onto $MAIN_BRANCH. It was not force-pushed.
+The dev loader's Merge all could not bring PR #$pr up to date with $MAIN_BRANCH. It was not force-pushed.
 Conflicting files: $files
 
 ## Do
@@ -776,53 +839,115 @@ test_pr_head() { # test_pr_head <repo> <pr> <sha>: ./gradlew test on exactly tha
 	return $rc
 }
 
-merge_one() { # merge_one <repo> <number> <draft> <mergeable> <state> <sha> <base> <title>
-	local repo=$1 pr=$2 draft=$3 mergeable=$4 state=$5 sha=$6 base=$7 title=$8 rebase=0 rc cur
-	if [ "$draft" = true ]; then merge_event skipped "$repo" "$pr" "draft"; return 0; fi
-	if [ "$base" != "$MAIN_BRANCH" ]; then merge_event skipped "$repo" "$pr" "base is $base, not $MAIN_BRANCH"; return 0; fi
-	case "$mergeable/$state" in CONFLICTING/* | */BEHIND | */DIRTY) rebase=1 ;; esac
-	if is_dry; then
-		if [ "$rebase" = 1 ]; then
-			say "  [dry-run] #$pr ${repo##*/}: gh pr update-branch --rebase; if it conflicts, one fix task; else test, then squash-merge pinned to the new head"
+needs_update() { # needs_update <mergeable> <mergeStateStatus>: behind or conflicting
+	case "$1/$2" in CONFLICTING/* | */BEHIND | */DIRTY) return 0 ;; esac
+	return 1
+}
+
+skip_reason() { # skip_reason <repo> <pr> <draft> <base>: why this PR is never touched; empty when it may go on
+	if is_held "$1" "$2"; then printf 'held in .merge-hold'
+	elif [ "$3" = true ]; then printf 'draft'
+	elif [ "$4" != "$MAIN_BRANCH" ]; then printf 'base is %s, not %s' "$4" "$MAIN_BRANCH"
+	fi
+}
+
+merge_plan() { # merge_plan <repo> <pr> <mergeable> <state> <sha>: --dry-run's line, no write and no gh call
+	local who="  [dry-run] #$2 ${1##*/}:"
+	[ "$3" != UNKNOWN ] || say "$who mergeable is UNKNOWN: re-read once after ${UNKNOWN_WAIT}s, skipped if it is still UNKNOWN"
+	if needs_update "$3" "$4"; then
+		say "$who update the branch (REST update-branch, expected_head_sha=$5); if it conflicts, one fix task; else test, then squash-merge pinned to the new head"
+	else
+		say "$who test $5, then squash-merge pinned to it"
+	fi
+}
+
+# The helpers below hand results back through M_MERGEABLE, M_STATE and M_SHA,
+# which merge_one declares local (bash scoping is dynamic).
+
+settle_unknown() { # settle_unknown <repo> <pr>: one re-read of a mergeable that GitHub had not computed yet
+	local row
+	sleep "$UNKNOWN_WAIT"
+	row=$(pr_state "$1" "$2") || return 1
+	IFS="$TAB" read -r M_MERGEABLE M_STATE M_SHA <<< "$row"
+	[ -n "$M_SHA" ] && [ "$M_MERGEABLE" != UNKNOWN ] && [ -n "$M_MERGEABLE" ]
+}
+
+update_branch() { # update_branch <repo> <pr> <title>: REST update-branch pinned to M_SHA; 0 when M_SHA is the new head
+	local repo=$1 pr=$2 title=$3 old=$M_SHA out files waited=0
+	if ! out=$(gh_put "$repo" "repos/$MERGE_SLUG/pulls/$pr/update-branch" -f "expected_head_sha=$old"); then
+		files=$(conflict_files "$repo" "$pr" "$old")
+		if [ -n "${files// /}" ]; then
+			conflict_task "$repo" "$pr" "$title" "$files"
 		else
-			say "  [dry-run] #$pr ${repo##*/}: test $sha, then squash-merge pinned to it"
+			merge_event skipped "$repo" "$pr" "update-branch refused with no conflicting file: $out"
+		fi
+		return 1
+	fi
+	# GitHub updates the branch asynchronously; wait for the head to move, then pin to whatever it is.
+	M_SHA=$(pr_head "$repo" "$pr") || M_SHA=""
+	while [ "$M_SHA" = "$old" ] && [ "$waited" -lt "$REBASE_WAIT" ]; do
+		sleep 2
+		waited=$((waited + 2))
+		M_SHA=$(pr_head "$repo" "$pr") || M_SHA=""
+	done
+	[ -n "$M_SHA" ] || { merge_event skipped "$repo" "$pr" "could not read the head after the update"; return 1; }
+}
+
+merge_put() { # merge_put <repo> <pr> <rebased 0|1>: squash merge over REST, pinned to M_SHA; a 409 is reported, never retried
+	local repo=$1 pr=$2 rebased=$3 out
+	if out=$(gh_put "$repo" "repos/$MERGE_SLUG/pulls/$pr/merge" -f "sha=$M_SHA" -f merge_method=squash); then
+		if [ "$rebased" = 1 ]; then
+			merge_event rebased-merged "$repo" "$pr" "updated, tested and squash-merged at $M_SHA"
+		else
+			merge_event merged "$repo" "$pr" "tested and squash-merged at $M_SHA"
 		fi
 		return 0
 	fi
-	if [ "$rebase" = 1 ]; then
-		if ! (cd "$repo" && gh pr update-branch "$pr" --rebase >/dev/null 2>&1); then
-			conflict_task "$repo" "$pr" "$title" "$sha"
-			return 0
-		fi
-		sha=$(pr_head "$repo" "$pr") || { merge_event skipped "$repo" "$pr" "could not read the head after the rebase"; return 0; }
+	case "$out" in
+	*409* | *"Head branch was modified"*) merge_event skipped "$repo" "$pr" "head moved before the merge (HTTP 409, not retried): $out" ;;
+	*) merge_event skipped "$repo" "$pr" "merge refused at $M_SHA: $out" ;;
+	esac
+}
+
+merge_one() { # merge_one <repo> <number> <draft> <mergeable> <state> <sha> <base> <title>
+	local repo=$1 pr=$2 draft=$3 M_MERGEABLE=$4 M_STATE=$5 M_SHA=$6 base=$7 title=$8 rebase=0 rc cur reason
+	reason=$(skip_reason "$repo" "$pr" "$draft" "$base")
+	if [ -n "$reason" ]; then merge_event skipped "$repo" "$pr" "$reason"; return 0; fi
+	if is_dry; then merge_plan "$repo" "$pr" "$M_MERGEABLE" "$M_STATE" "$M_SHA"; return 0; fi
+	if [ "$M_MERGEABLE" = UNKNOWN ] && ! settle_unknown "$repo" "$pr"; then
+		merge_event skipped "$repo" "$pr" "mergeable is UNKNOWN after one re-read; not guessing"
+		return 0
 	fi
-	test_pr_head "$repo" "$pr" "$sha"
+	if needs_update "$M_MERGEABLE" "$M_STATE"; then
+		rebase=1
+		update_branch "$repo" "$pr" "$title" || return 0
+	fi
+	test_pr_head "$repo" "$pr" "$M_SHA"
 	rc=$?
 	case "$rc" in
 	0) ;;
-	1) merge_event failed-tests "$repo" "$pr" "./gradlew test failed on $sha"; return 0 ;;
+	1) merge_event failed-tests "$repo" "$pr" "./gradlew test failed on $M_SHA"; return 0 ;;
 	3) merge_event skipped "$repo" "$pr" "head moved while fetching; refusing to merge an untested commit"; return 0 ;;
 	*) merge_event skipped "$repo" "$pr" "could not fetch or check out the head"; return 0 ;;
 	esac
 	cur=$(pr_head "$repo" "$pr") || cur=""
-	if [ "$cur" != "$sha" ]; then
-		merge_event skipped "$repo" "$pr" "head moved after the tests ($sha -> ${cur:-unknown}); refusing to merge"
+	if [ "$cur" != "$M_SHA" ]; then
+		merge_event skipped "$repo" "$pr" "head moved after the tests ($M_SHA -> ${cur:-unknown}); refusing to merge"
 		return 0
 	fi
-	if (cd "$repo" && gh pr merge "$pr" --squash --match-head-commit "$sha" >/dev/null 2>&1); then
-		if [ "$rebase" = 1 ]; then
-			merge_event rebased-merged "$repo" "$pr" "rebased, tested and squash-merged at $sha"
-		else
-			merge_event merged "$repo" "$pr" "tested and squash-merged at $sha"
-		fi
-	else
-		merge_event skipped "$repo" "$pr" "gh pr merge refused $sha"
-	fi
+	merge_put "$repo" "$pr" "$rebase"
 }
 
 merge_repo() { # merge_repo <index>: oldest PR first, re-listing and re-fetching after each merge
 	local i=$1 repo=${P_DIR[$1]} seen="" num draft mergeable state sha base created branch title prs found
 	say "${P_NAME[$i]}:"
+	if is_runelite_origin "$repo"; then
+		merge_event skipped "$repo" all "origin is under github.com/runelite/: RuneLite's own repos are never merged from here"
+		return 0
+	fi
+	if ! is_dry; then
+		MERGE_SLUG=$(repo_slug "$repo") && [ -n "$MERGE_SLUG" ] || { warn "${P_NAME[$i]}: could not read owner/repo from gh"; return 0; }
+	fi
 	act "fetch ${P_NAME[$i]}" git -C "$repo" fetch --prune --quiet origin || warn "${P_NAME[$i]}: fetch failed"
 	while :; do
 		prs=$(merge_prs "$repo") || { warn "${P_NAME[$i]}: could not list PRs (gh)"; return 0; }
@@ -863,6 +988,7 @@ merge_all() { # over the picked plugins (P_DIR)
 	MERGE_ROWS=""
 	if is_dry; then
 		say "[dry-run] nothing is updated, tested, merged, logged or created; this is what each PR would get:"
+		list_holds
 	else
 		mkdir -p "$STATE_DIR"
 		MERGE_LOG="$STATE_DIR/merge-all-$(date +%Y%m%d-%H%M%S).jsonl"
