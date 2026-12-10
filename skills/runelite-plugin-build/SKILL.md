@@ -23,7 +23,7 @@ took real time to get right and are invisible until they bite.
   --with overlay,stats
 ```
 
-Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`, `storage`. Each has a
+Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`, `storage`, `report-bug`, `panel`. Each has a
 `MODULE.md` saying what it is for and what was deliberately left out. Planned
 modules and where their source lives are in `template/modules/BACKLOG.md` —
 **add to that file whenever a plugin needs something a second time.**
