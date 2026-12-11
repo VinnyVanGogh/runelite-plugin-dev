@@ -11,7 +11,7 @@
 #   --description TEXT   one-line description for the manifest
 #   --tags a,b,c         Plugin Hub search tags
 #   --package PKG        java package (default com.<author-slug>.<slug-nodash>)
-#   --with a,b,c         modules: overlay, http, pure-logic, inventory, stats, storage, report-bug
+#   --with a,b,c         modules: overlay, http, pure-logic, inventory, stats, storage, report-bug, panel
 #   --runelite VERSION   pin a runelite-client version (default: latest published)
 #   --no-git             skip git init and the first commit
 #
@@ -210,11 +210,11 @@ TEST_SRC="$TARGET_DIR/src/test/java/$PKGPATH"
 # module contributes its own fields, registration and teardown without any
 # hand-editing afterwards.
 splice() {
-	local marker="$1" fragment="$2" file="$3"
+	local marker="$1" fragment="$2" file="$3" gap="${4:-2}"
 	[ -s "$fragment" ] || return 0
-	python3 - "$marker" "$fragment" "$file" <<'PY'
+	python3 - "$marker" "$fragment" "$file" "$gap" <<'PY'
 import sys
-marker, fragment, target = sys.argv[1], sys.argv[2], sys.argv[3]
+marker, fragment, target, gap = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 body = open(fragment).read().rstrip("\n")
 src = open(target).read()
 if marker not in src:
@@ -223,7 +223,7 @@ if marker not in src:
 out = []
 for line in src.splitlines(keepends=True):
     if marker in line:
-        out.append(body + "\n\n")
+        out.append(body + ("\n" * gap))
     out.append(line)
 open(target, "w").write("".join(out))
 PY
@@ -252,17 +252,22 @@ if [ -n "$MODULES" ]; then
 			substitute < "$f" > "$TEST_SRC/$name"
 		done
 
-		tmp="$(mktemp -d)"
-		for part in imports fields startup shutdown methods config; do
+		tmp="$(mktemp -d "${TMPDIR:-/tmp}/rl-mod.XXXXXX")"
+		for part in imports fields startup shutdown methods config config_imports; do
 			[ -e "$src/inject/$part.java" ] || continue
 			substitute < "$src/inject/$part.java" > "$tmp/$part.java"
 		done
-		splice "__INJECT_IMPORTS__"      "$tmp/imports.java"  "$PLUGIN_FILE"
-		splice "__INJECT_FIELDS__"       "$tmp/fields.java"   "$PLUGIN_FILE"
-		splice "__INJECT_STARTUP__"      "$tmp/startup.java"  "$PLUGIN_FILE"
-		splice "__INJECT_SHUTDOWN__"     "$tmp/shutdown.java" "$PLUGIN_FILE"
-		splice "__INJECT_METHODS__"      "$tmp/methods.java"  "$PLUGIN_FILE"
-		splice "__INJECT_CONFIG_ITEMS__" "$tmp/config.java"   "$CONFIG_FILE"
+		splice "__INJECT_IMPORTS__"        "$tmp/imports.java"        "$PLUGIN_FILE"
+		splice "__INJECT_FIELDS__"         "$tmp/fields.java"         "$PLUGIN_FILE"
+		splice "__INJECT_STARTUP__"        "$tmp/startup.java"        "$PLUGIN_FILE"
+		splice "__INJECT_SHUTDOWN__"       "$tmp/shutdown.java"       "$PLUGIN_FILE"
+		splice "__INJECT_METHODS__"        "$tmp/methods.java"        "$PLUGIN_FILE"
+		splice "__INJECT_CONFIG_IMPORTS__" "$tmp/config_imports.java" "$CONFIG_FILE"
+		splice "__INJECT_CONFIG_ITEMS__"   "$tmp/config.java"         "$CONFIG_FILE"
+		if [ -e "$src/inject/readme_settings.md" ]; then
+			substitute < "$src/inject/readme_settings.md" > "$tmp/readme_settings.md"
+			splice "<!-- __INJECT_README_SETTINGS__ -->" "$tmp/readme_settings.md" "$TARGET_DIR/README.md" 1
+		fi
 		rm -rf "$tmp"
 	done
 fi
@@ -274,22 +279,31 @@ LC_ALL=C sed -i '' \
 	-e '/__INJECT_IMPORTS__/d' -e '/__INJECT_FIELDS__/d' \
 	-e '/__INJECT_STARTUP__/d' -e '/__INJECT_SHUTDOWN__/d' \
 	-e '/__INJECT_METHODS__/d' -e '/__INJECT_CONFIG_IMPORTS__/d' \
-	-e '/__INJECT_CONFIG_ITEMS__/d' \
-	"$PLUGIN_FILE" "$CONFIG_FILE" 2>/dev/null || \
+	-e '/__INJECT_CONFIG_ITEMS__/d' -e '/__INJECT_README_SETTINGS__/d' \
+	"$PLUGIN_FILE" "$CONFIG_FILE" "$TARGET_DIR/README.md" 2>/dev/null || \
 LC_ALL=C sed -i \
 	-e '/__INJECT_IMPORTS__/d' -e '/__INJECT_FIELDS__/d' \
 	-e '/__INJECT_STARTUP__/d' -e '/__INJECT_SHUTDOWN__/d' \
 	-e '/__INJECT_METHODS__/d' -e '/__INJECT_CONFIG_IMPORTS__/d' \
-	-e '/__INJECT_CONFIG_ITEMS__/d' \
-	"$PLUGIN_FILE" "$CONFIG_FILE"
+	-e '/__INJECT_CONFIG_ITEMS__/d' -e '/__INJECT_README_SETTINGS__/d' \
+	"$PLUGIN_FILE" "$CONFIG_FILE" "$TARGET_DIR/README.md"
 
 # Splicing several fragments at one marker leaves runs of blank lines where
-# the marker used to be. Collapse them so the generated file reads like
-# something a person wrote rather than something a script assembled.
+# the marker used to be, and two modules can inject the same import. Collapse
+# blank lines and drop duplicate import lines so the generated file reads clean.
 python3 -c '
 import re, sys
 for path in sys.argv[1:]:
-    src = open(path).read()
+    seen = set()
+    lines = []
+    for line in open(path).read().splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith("import ") and stripped.endswith(";"):
+            if stripped in seen:
+                continue
+            seen.add(stripped)
+        lines.append(line)
+    src = "".join(lines)
     open(path, "w").write(re.sub(r"\n{3,}", "\n\n", src))
 ' "$PLUGIN_FILE" "$CONFIG_FILE"
 

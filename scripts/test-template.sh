@@ -24,7 +24,7 @@ bad()  { printf '  FAIL  %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
 
 printf 'scaffolding into %s\n' "$PLUGIN"
 "$HERE/new-plugin.sh" "Template Check" --dir "$PLUGIN" --author "Template Test" \
-	--with overlay,stats,pure-logic,storage,report-bug --runelite "$VERSION" --no-git >"$WORK/scaffold.log" 2>&1 \
+	--with overlay,stats,pure-logic,storage,report-bug,panel --runelite "$VERSION" --no-git >"$WORK/scaffold.log" 2>&1 \
 	|| { cat "$WORK/scaffold.log"; exit 1; }
 git -C "$PLUGIN" init -q
 git -C "$PLUGIN" add -A
@@ -36,10 +36,31 @@ if gradle_build; then ok "fresh scaffold builds green"; else bad "fresh scaffold
 for f in tools/tokens.py tools/hub_ready.py SETUP.md SCENARIOS.md src/test/java/com/templatetest/templatecheck/HubRulesTest.java \
 	src/test/java/com/templatetest/templatecheck/scenarios/ScenarioHarnessTest.java \
 	src/test/resources/scenarios/01-bank-visit.json \
+	src/main/java/com/templatetest/templatecheck/TemplateCheckPanel.java \
+	src/main/java/com/templatetest/templatecheck/TemplateCheckSidebarButton.java \
+	src/test/java/com/templatetest/templatecheck/TemplateCheckSidebarButtonTest.java \
 	gradle/perf.gradle docs/PERFORMANCE.md src/main/java/com/templatetest/templatecheck/PerfProbe.java \
 	src/test/java/com/templatetest/templatecheck/PerfKitTest.java; do
 	[ -e "$PLUGIN/$f" ] && ok "scaffold ships $f" || bad "scaffold is missing $f"
 done
+
+if python3 - "$PLUGIN" <<'PY'
+import os, sys
+repo = sys.argv[1]
+sys.path.insert(0, os.path.join(repo, "tools"))
+import hub_ready
+keys, groups = hub_ready.config_keys(repo)
+assert "sidebarPosition" in keys, f"sidebarPosition missing from @ConfigGroup keys: {keys}"
+named = hub_ready.named_keys(open(os.path.join(repo, "README.md")).read(), groups)
+assert "sidebarPosition" in named, f"sidebarPosition missing from README.md keys: {named}"
+problems = hub_ready.check_config(repo)
+assert not problems, f"hub_ready config check failed: {problems}"
+PY
+then
+	ok "hub_ready config check verifies sidebarPosition in Config and README"
+else
+	bad "hub_ready config check for sidebarPosition"
+fi
 
 if (cd "$PLUGIN" && python3 tools/tokens.py --check) >"$WORK/tokens.log" 2>&1; then
 	ok "token budget check passes: $(tail -1 "$WORK/tokens.log")"

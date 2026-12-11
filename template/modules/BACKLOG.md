@@ -22,6 +22,7 @@ the module is *for* and what was deliberately left out.
 | `scenarios` (in **core**, every plugin) | GIM `src/test/.../scenarios/`, plus Paste JSON, saved scenarios and realistic built-ins; see `core/SCENARIOS.md` |
 
 | `report-bug` | new (RUNELITE-500): "Report a bug" settings switch, copy-ready Markdown report, opens Discord `#bug-reports`; no network from the plugin |
+| `panel` | new (RUNELITE-745): minimal `PluginPanel`, `SidebarButton` manager, `sidebarPosition` config item with live `NavigationButton` rebuild on `ConfigChanged`, README setting row and unit test |
 
 Not a module but always on: `template/perf/` (the performance kit, lesson 15),
 applied to every scaffold by `scripts/add-perf.sh`.
@@ -35,9 +36,7 @@ image loading via `ImageUtil.loadImageResource`, removal in `shutDown`.
 *No existing source to lift:* questpath has no `InfoBox` anywhere, so this one
 gets written against RuneLite's API rather than harvested.
 
-**`panel`** — a sidebar `PluginPanel` + `NavigationButton`. Source:
-questpath `QuestpathPanel` (4565 lines — take the structure, the
-`CollapsibleGroup` and `PanelSections`, not the content).
+**`panel-sections`** -- richer collapsible sidebar sections (`CollapsibleGroup`, `PanelSections`) on top of the shipped `panel` module, when a plugin needs multi-section layouts. Source: quest-route `CollapsibleGroup` / `PanelSections`.
 
 **`hotkey`** — `Keybind` config item, `HotkeyListener`, `KeyManager` register
 **and** unregister. The unregister is the part people forget, and a leaked
