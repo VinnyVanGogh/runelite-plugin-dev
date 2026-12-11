@@ -17,6 +17,8 @@
 #   scripts/dev-loader.sh --perf-live      log per-plugin CPU share once a minute while running
 #   scripts/dev-loader.sh --perf-summary [FILE]  summarize the latest (or given) .perf/*.jfr recording
 #   scripts/dev-loader.sh --merge-all      test, rebase and squash-merge every open PR, no AI
+#   scripts/dev-loader.sh --no-prompt      never read stdin: skip the [c]/[m]/[Enter]/[q] menu and go on
+#   scripts/dev-loader.sh --dock-name NAME start the client JVM with -Xdock:name=NAME
 #
 # --merge-all (also [m] at the unmerged-work prompt) works through every
 # plugin (or --plugins), oldest PR first. Skipped and listed, never merged:
@@ -98,6 +100,9 @@ PERF_KEEP="${DEV_LOADER_PERF_KEEP:-10}"
 PERF_SUMMARY_SCRIPT="${DEV_LOADER_PERF_SUMMARY:-$SCRIPT_DIR/perf-summary.sh}"
 JFR_INIT_SCRIPT="${DEV_LOADER_JFR_INIT:-$SCRIPT_DIR/perf/jfr-init.gradle}"
 JFR_LIVE_JAVA="$SCRIPT_DIR/perf/JfrLive.java"
+DOCK_INIT_SCRIPT="${DEV_LOADER_DOCK_INIT:-$SCRIPT_DIR/perf/dock-name-init.gradle}"
+DOCK_NAME=""
+NO_PROMPT=0
 PERF_LIVE_INTERVAL="${DEV_LOADER_PERF_LIVE_INTERVAL:-60}"
 ASK="Give me status and what each one does, and plan what to do with them."
 TAB=$'\t'
@@ -155,7 +160,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,19s/^# \{0,1\}//p' "$0"
+	sed -n '3,21s/^# \{0,1\}//p' "$0"
 }
 
 parse_args() {
@@ -187,6 +192,13 @@ parse_args() {
 		--perf-summary=*) PERF_SUMMARY_MODE=1 PERF_SUMMARY_FILE=${1#*=} ;;
 		--restore) RESTORE=1 ;;
 		--merge-all) MERGE_ALL=1 ;;
+		--no-prompt) NO_PROMPT=1 ;;
+		--dock-name)
+			[ $# -ge 2 ] || die "--dock-name needs a name"
+			DOCK_NAME=$2
+			shift
+			;;
+		--dock-name=*) DOCK_NAME=${1#*=} ;;
 		-h | --help) usage; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
 		esac
@@ -693,6 +705,11 @@ warn_unmerged() {
 	if is_dry; then
 		say "  [dry-run] would offer: [c] Copy for AI / [Enter] continue / [q] quit. The text:"
 		printf '%s\n' "$REPORT"
+		return 0
+	fi
+	if [ "$NO_PROMPT" = 1 ]; then # RuneLite Dev.app has no terminal: never read stdin
+		printf '%s\n' "$REPORT"
+		say "--no-prompt: continuing without the unmerged-work menu."
 		return 0
 	fi
 	prompt_unmerged
@@ -1313,6 +1330,9 @@ launch() {
 		say "Perf monitoring on (JFR -> $PERF_FILE; pass --no-perf to disable)."
 	elif is_dry; then
 		say "  [dry-run] perf monitoring: off"
+	fi
+	if [ -n "$DOCK_NAME" ] && [ -f "$DOCK_INIT_SCRIPT" ]; then
+		gradle_args+=(--init-script "$DOCK_INIT_SCRIPT" "-PdevLoaderDockName=$DOCK_NAME")
 	fi
 	[ -n "$CLIENT_LOG" ] && say "Client log: $CLIENT_LOG"
 	[ -f "$RL_DIR/credentials.properties" ] ||

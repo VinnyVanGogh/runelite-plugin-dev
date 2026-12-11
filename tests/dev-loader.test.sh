@@ -531,6 +531,43 @@ test_no_prompt_without_unmerged_work() {
 	check "launched" grep -q 'run --args' "$FAKE_STATE/gradle.log"
 }
 
+test_no_prompt_skips_the_menu_with_stdin_closed() {
+	make_unmerged_fixture
+	local out
+	out=$(loader --plugins group-ironman --fast --no-prompt <&-)
+	check "still reports the unmerged work" contains "$out" "Unmerged work"
+	check "no menu shown" lacks "$out" "[c] Copy for AI"
+	check "launched" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "nothing copied" [ ! -e "$FAKE_STATE/clipboard" ]
+}
+
+test_no_prompt_ignores_stdin_that_would_quit() {
+	make_unmerged_fixture
+	# Without --no-prompt a 'q' here quits before building anything.
+	printf 'q\n' | loader --plugins group-ironman --fast --no-prompt >/dev/null
+	check "q on stdin was never read" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	printf 'q\n' | loader --plugins group-ironman --fast >/dev/null
+	check "default behaviour unchanged: q still quits" [ "$(grep -c 'run --args' "$FAKE_STATE/gradle.log")" = 1 ]
+}
+
+test_no_prompt_merge_menu_is_not_offered() {
+	make_unmerged_fixture
+	local out
+	out=$(printf 'm\n' | loader --plugins group-ironman --fast --no-prompt)
+	check "no merge-all ran" lacks "$out" "merge-all"
+	check "launched" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+}
+
+test_dock_name_reaches_gradle() {
+	two_plugins
+	loader --plugins group-ironman --fast --dock-name "RuneLite Dev" </dev/null >/dev/null
+	check "init script passed" grep -q 'dock-name-init.gradle' "$FAKE_STATE/gradle.log"
+	check "name passed as one property" grep -q -- '-PdevLoaderDockName=RuneLite Dev' "$FAKE_STATE/gradle.log"
+	: > "$FAKE_STATE/gradle.log"
+	loader --plugins group-ironman --fast </dev/null >/dev/null
+	check "off by default" lacks "$(cat "$FAKE_STATE/gradle.log")" "DockName"
+}
+
 snapshot() { # every file under $T except the fakes' own bookkeeping, with checksums
 	(cd "$T" && find . -path ./fake -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r f; do cksum "$f"; done)
 }
