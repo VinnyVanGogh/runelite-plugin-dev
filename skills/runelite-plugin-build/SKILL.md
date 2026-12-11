@@ -42,7 +42,9 @@ What the script does that matters:
 - ships `HubRulesTest`, which fails `./gradlew build` on `java.io.File`,
   `RUNELITE_DIR`, `getResource(`, reflection, subprocesses and class loading,
   and on any string literal the RuneLite font cannot draw (a broken-box glyph;
-  `// glyph-ok` on the line opts out a literal that is never displayed);
+  `// glyph-ok` on the line opts out a literal that is never displayed),
+  and on any config `description` or `setToolTipText` literal over 60 characters
+  with no `<br>` (use `Tooltips.wrap` for tooltips built in code);
 - ships `tools/tokens.py` (the Hub's automatic review skips plugins over 200k
   tokens) and `SETUP.md`, and gitignores agent files.
 
