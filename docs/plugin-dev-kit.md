@@ -1,7 +1,7 @@
 # Plugin Dev Kit — Standalone RuneLite QA, Checklists & Scenarios Plugin
 
 **Status:** Design Specification (`RUNELITE-483` / `task-f689bd97`)  
-**Date:** 2026-11-19  
+**Date:** 2026-11-19 (amended 2026-12-10: Record/Stop + background recordings, §4.5; build plan re-homed under `RUNELITE-757`, see §10)  
 **Target Plugin Repo:** `~/Documents/dev/runelite_plugins/10-plugins-owned/plugin-dev-kit-plugin` (scaffolded via `scripts/new-plugin.sh`)  
 **Slug / `@ConfigGroup` / `internalName`:** `plugin-dev-kit` *(frozen from v1.0.0)*
 
@@ -13,7 +13,7 @@ Today, our manual testing harness (**Scenarios (dev)**, `template/core/SCENARIOS
 
 **Plugin Dev Kit** replaces those per-repo `src/test` copies with **one standalone, Plugin Hub-compliant RuneLite plugin** (`Plugin Dev Kit`) housing two modes in a single 225 px sidebar:
 
-1. **Checklists (QA & Failure Recorder):** Paste one or more JSON checklists from the clipboard (supporting multiple concatenated or Markdown-fenced JSON chunks in a single paste) or load from disk via `Filepath.Chooser`. As you test in-game, a bounded ring buffer continuously records the **last *N* seconds (default 10 s)** of **local-player-only** game events and opted-in plugin/overlay telemetry. Clicking **Fail** on any step immediately freezes the preceding 10 s buffer, captures a next-frame canvas screenshot (`DrawManager`), attaches your failure note, scrubs all player names, and writes an exportable JSON + Markdown bug report to `.runelite/plugin-data/plugin-dev-kit/results/`.
+1. **Checklists (QA & Failure Recorder):** Paste one or more JSON checklists from the clipboard (supporting multiple concatenated or Markdown-fenced JSON chunks in a single paste) or load from disk via `Filepath.Chooser`. As you test in-game, a bounded ring buffer continuously records the **last *N* seconds (default 10 s)** of **local-player-only** game events and opted-in plugin/overlay telemetry. Clicking **Fail** on any step immediately freezes the preceding 10 s buffer, captures a next-frame canvas screenshot (`DrawManager`), attaches your failure note, scrubs all player names, and writes an exportable JSON + Markdown bug report to `.runelite/plugin-data/plugin-dev-kit/results/`. *(Board amendment 2026-12-10, §4.5: the same recorder also has manual **Record / Stop** buttons for a capture of any length, and always records in the background into small compressed recordings, keeping only the last N (10–30, default 30), so you can look back at something you did without redoing it. The 10 s buffer still dumps on **Fail**.)*
 2. **Scenarios (Synthetic Event Driver):** The existing Scenarios + Paste JSON + Saved Scenarios harness (`RUNELITE-227`, `RUNELITE-424`), moved out of per-plugin `src/test` into Plugin Dev Kit, targeting any chosen plugin via a private `EventBus` (zero target-plugin code for core RuneLite events) and `PluginMessage` (`namespace = "plugin-dev-kit"` for plugin-specific kinds, sub-subscribers, `DryRun` output wrapping, and state probes).
 
 ---
@@ -91,6 +91,7 @@ Today, our manual testing harness (**Scenarios (dev)**, `template/core/SCENARIOS
 | [ GIM Storage Smoke (4/7)     v ] |
 | [Paste] [File] [Export] [Reset]   |
 | Tag: [ All v ]  Rec: 10s (142 ev) |
+| [ Record ] [ Stop ] [ Recordings ]|
 | --------------------------------- |
 | [✓] 1. Open group storage         |
 | [✗] 2. Deposit 100 sharks         |
@@ -284,6 +285,61 @@ When the user clicks **`Fail`** on checklist step `S`:
    * Drops all human chat channels (`PUBLICCHAT`, `PRIVATECHAT`, `CLAN_CHAT`, etc.) completely.
 3. **Zero Network Surface:** `PluginDevKitPlugin` declares **zero** `OkHttpClient`, `WSClient`, or `PartyService` fields. Nothing is ever transmitted anywhere.
 
+### 4.5 Record / Stop and Background Recordings (Board amendment, 2026-12-10)
+
+> **Board decision (12/10):** manual Record/Stop buttons (capture any length; the 10 s buffer still dumps on **Fail**), **and** always record everything in the background. Keep it small: compressed (zip, or rows in a small SQLite file), never big raw files. Keep only the last N recordings, a setting from 10 to 30 (default 30), oldest pruned automatically, so the tester can look back at something they did without redoing it.
+
+#### 4.5.1 Model: one recorder, three ways to cut a recording
+
+The recorder in §4.1–§4.4 is unchanged: the same event streams, the same local-player filters, the same `RsnScrubber`, the same `LoginBaselineGate`. What changes is what happens to events after they are scrubbed. Every scrubbed `RecordedEvent` is appended to **two** sinks:
+
+| Sink | Lifetime | Purpose |
+| --- | --- | --- |
+| **10 s ring buffer** (`EventRingBuffer`, §4.1) | In memory, last `windowSeconds` | **Fail** snapshot (§4.3). Unchanged. |
+| **`RecordingWriter`** (new) | On disk, compressed, bounded | Background recording and manual Record/Stop. |
+
+| Recording kind | Started by | Ended by | Name |
+| --- | --- | --- | --- |
+| **Background** | Plugin start / login (automatic, on by default) | Rolls to a new recording at login, world hop, logout, or every `SEGMENT_MINUTES` (**15**, constant, not a config key) | `bg-<yyyyMMdd-HHmmss>` |
+| **Manual** | **Record** button | **Stop** button, logout, or the per-recording size cap | `man-<yyyyMMdd-HHmmss>` (+ optional tester label) |
+
+* A manual recording runs **alongside** the background one: pressing Record never interrupts the background stream, and pressing Fail still freezes the 10 s buffer exactly as in §4.3.
+* **Record** while already recording is a no-op (button disabled). **Stop** with nothing recording is a no-op. Both states show in the sidebar (`● REC 02:14`).
+* A **Fail** while a manual or background recording is open writes a `fail` marker event (`stepId`, `T`) into that recording, so a bundle can point at "the surrounding minutes" without copying them.
+* **Recordings** button opens an inline list (newest first: kind, start time, length, size, event count). Per row: **Copy summary** (Markdown to clipboard) and **Delete**. **Export** copies the scrubbed JSON for that recording through `Filepath.Chooser` (§3.3). Nothing opens the OS file manager (R07).
+
+#### 4.5.2 Storage format: compressed, small, no new dependency
+
+| Option | Verdict |
+| --- | --- |
+| **One `GZIPOutputStream` NDJSON file per recording** (`recordings/<name>.ndjson.gz`, `java.util.zip` + `Filepath.openOutputStream()`) | **Recommended.** Zero dependencies, appendable while recording (events are batched and flushed every ~2 s, with the gzip stream finished on roll/stop), trivially prunable (delete one file), trivially exportable. JSON events compress roughly 10–20x. |
+| Rows in one small SQLite file | Not chosen. Needs a JDBC driver on the Hub classpath (dependency verification, token budget, `R02`/`R09` review friction) for no gain at this scale. Revisit only if browsing by query becomes a real need. |
+| Raw JSON / one big text log | Rejected by the Board ("never big raw files"). |
+
+*Unverified (check at T3 start):* that `java.util.zip.GZIPOutputStream` over a `Filepath` stream is accepted by the Hub bot (`R02` flags `java.nio.*`, not `java.util.zip`). Fallback: `ZipOutputStream`, same package. Neither needs `java.nio`.
+
+**Hard size bounds (so "always on" can never fill a disk):**
+
+| Bound | Value | On breach |
+| --- | --- | --- |
+| Events per second written | Coalesced: identical consecutive `VarbitChanged` / `StatChanged` / container deltas merge; login-sync bursts collapse via `LoginBaselineGate` | Excess dropped, counted in a `dropped` field on the recording footer |
+| Uncompressed bytes per recording | 8 MB (`MAX_RECORDING_BYTES`) | Recording closes cleanly and rolls to a new one (background) or stops (manual) with a sidebar notice |
+| Total on disk | `maxRecordings` files × 8 MB cap worst case, typically a few hundred KB each | Oldest pruned first |
+
+#### 4.5.3 Retention: last N, oldest pruned
+
+* New `@ConfigItem` **`maxRecordings`**: `@Range(min = 10, max = 30)`, **default 30** (Board). Values outside the range are clamped on read.
+* Pruning runs off the client thread (`ScheduledExecutorService`) after every roll/stop and at startup: list `recordings/`, sort by start time, delete oldest until `count <= maxRecordings`. A recording currently being written is never pruned. Manual and background recordings share the one limit (the Board said "the last N recordings").
+* Lowering the setting prunes immediately on the next roll. Raising it never recreates deleted ones.
+* New `@ConfigItem` **`backgroundRecording`** (boolean, default **true**) as a master off switch. This is an agent addition: the Board said "always record", the default honours that, and the switch exists so a tester can stop writing to disk without uninstalling. Flagged for the Board in §8.
+
+#### 4.5.4 Privacy and compliance consequences
+
+* Everything written to a recording has already passed the §4.2 filters and §4.4 scrubbing, so a recording holds only what the 10 s buffer could hold: local-player events, no human chat, no other players, redacted config secrets. **No raw event is ever written before scrubbing.**
+* Background recordings persist longer than the 10 s window, so the §5.1 row 2 reasoning ("post-hoc on manual `Fail` click") no longer covers them alone. The replacement argument: recordings are local-player-only (R23), contain no NPC/boss data (R22), are never shown live (the sidebar summary and the **Recordings** list show counts and metadata; per-event contents appear only on **Export/Copy summary** or in `developerMode`), and are never transmitted (R09/R15). This must be re-run through `runelite-compliance` at T3 start and the verdict written into `BRIEF.md` Phase 0 *before* any recorder code (see §6.2 T3).
+* Retention is bounded (N files, 8 MB each) and the tester can **Delete** any recording or turn background recording off.
+* Recordings never leave `plugin-data/plugin-dev-kit/recordings/` unless the tester presses **Export / Copy**.
+
 ---
 
 ## 5. Plugin Hub Compliance (`runelite-compliance` Phase 0 Verdict)
@@ -295,7 +351,7 @@ When the user clicks **`Fail`** on checklist step `S`:
 | Feature (Stated as Information Given to the Player) | Nearest Rule | Base-Client / Hub Precedent & Closed-PR Evidence | Verdict |
 | --- | --- | --- | --- |
 | **1. Interactive QA checklist:** Shows the player a user-supplied list of test steps and records Pass/Fail/Skip + notes locally. | Content Restrictions ("No plugins that use player-provided IDs for their entire functionality") | **Base client:** `NotesPlugin` (free-form local text). **Accepted Hub:** *Tasks Tracker*, *Inventory Setups* (clipboard/file JSON import & export). Checklist steps are human prose, not raw NPC/Object IDs unlocking banned combat indicators. | **Allowed, with precedent** |
-| **2. Post-hoc 10 s local-player event dump on step failure:** Writes the local player's own recent stats, container diffs, widget group opens, own animations/hitsplats, own menu clicks, and varbits to a local JSON/Markdown file when the player clicks *Fail*. | Boss & Combat (`R22`: no attack counters, no NPC focus, no live sound/mechanic feeds — PR `#18141`); PvP (`R23`: no target scouting) | **Base client:** `DevToolsPlugin` (developer mode), `LootTrackerPlugin`, `XpTrackerPlugin`. **Accepted Hub:** *Supplies Tracker*. **Closed PR boundary (`#18141`):** Maintainers rejected a *live real-time combat sound-ID feed* during fights. By recording **only local-player actors** (`actor == getLocalPlayer()`), dropping NPC animations/targets, and dumping raw varbits **post-hoc on manual `Fail` click** (live sidebar preview shows only high-level local actions unless `developerMode == true`), the player gains zero real-time boss or PvP information. | **Restricted → Allowed in this narrower form** |
+| **2. Post-hoc 10 s local-player event dump on step failure:** Writes the local player's own recent stats, container diffs, widget group opens, own animations/hitsplats, own menu clicks, and varbits to a local JSON/Markdown file when the player clicks *Fail*. | Boss & Combat (`R22`: no attack counters, no NPC focus, no live sound/mechanic feeds — PR `#18141`); PvP (`R23`: no target scouting) | **Base client:** `DevToolsPlugin` (developer mode), `LootTrackerPlugin`, `XpTrackerPlugin`. **Accepted Hub:** *Supplies Tracker*. **Closed PR boundary (`#18141`):** Maintainers rejected a *live real-time combat sound-ID feed* during fights. By recording **only local-player actors** (`actor == getLocalPlayer()`), dropping NPC animations/targets, and dumping raw varbits **post-hoc on manual `Fail` click** (live sidebar preview shows only high-level local actions unless `developerMode == true`), the player gains zero real-time boss or PvP information. | **Restricted → Allowed in this narrower form.** *Amended 12/10: always-on background recordings (§4.5) widen this row from "10 s on Fail" to "last N recordings kept on disk". Verdict is **unconfirmed** until `runelite-compliance` is re-run at T3 start; §4.5.4 holds the argument.* |
 | **3. Failure screenshot saved to plugin data folder:** Captures the game canvas frame when *Fail* is clicked and writes a PNG with chatbox RSN masked. | Input/Robot (`R13`: no `java.awt.Robot` — PR `#16665`); File I/O (`R02`: cannot create `.runelite/screenshots` manually — PR `#16779`) | **Base client:** `ScreenshotPlugin` / `DrawManager.requestNextFrameListener`. **Maintainer guidance (`#16665`, `#16779`, `#20537`):** Use `DrawManager.requestNextFrameListener` and write via `Plugin.getPluginDirectory()` (`Filepath`) or `ImageCapture.saveScreenshot`. Writing `<step>-fail.png` inside `getPluginDirectory()` keeps the bundle self-contained and 100% `Filepath`-sandboxed. | **Allowed, with precedent** |
 | **4. Scenarios synthetic event driver (`PrivateBus` + `PluginMessage`):** Posts synthetic `ChatMessage` / `StatChanged` / `ItemContainerChanged` / `PluginMessage` events to exercise a plugin under test. | Reflection (`R06`); Input automation (`R13`/`R24`); Data integrity with 3rd-party Hub trackers | **Base client:** `EventBus.register` / `PluginMessage` (`runelite-client`). **Accepted Hub:** *Shortest Path* (`PluginMessage` receiver). **Hub safeguard:** Gated on `@Inject @Named("developerMode") boolean developerMode` so synthetic `ChatMessage`/`StatChanged` events can **never** fire in a normal client and spoof fake drops/levels into *Dink*, *Loot Tracker*, or *Wise Old Man*; sends zero game input to Jagex servers. | **Restricted → Allowed gated on `developerMode`** |
 | **5. Multi-chunk JSON clipboard paste & file import/export:** Reads checklists/scenarios from system clipboard or `Filepath.Chooser` and exports Markdown/JSON reports. | Autotyping (`R24`: never insert into game chatbox); File I/O (`R02`: `Filepath.Chooser`, no `Desktop.open` — PR `#18722`) | **Accepted Hub:** *Inventory Setups*, *Bank Tag Layouts* (clipboard JSON import/export); `example-plugin/AGENTS.md:42` (`Filepath.Chooser`). Never opens OS Explorer (`Desktop.open` / `LinkBrowser.open` banned per `R07`). | **Allowed, with precedent** |
@@ -330,8 +386,9 @@ The existing `scenarios/` package passed Hub checks only because `HubRulesTest` 
 | Scenarios engine (migrated & Hub-cleaned `CoreKinds`, `EventKinds`, `Fields`, `ScenarioParser`, `ScenarioRun`, `ScenarioStore`, `PrivateBus`, `DryRun`) | ~1,150 | ~10,500 |
 | Checklists model, `ChecklistChunkParser` (multi-chunk + Markdown fences), persistence, JSON + Markdown exporter | ~650 | ~5,800 |
 | Recorder (`EventRingBuffer`, `LoginBaselineGate`, 8 event subscribers, `RsnScrubber`, `DrawManager` screenshot + chatbox mask) | ~550 | ~4,900 |
+| Recordings (§4.5: `RecordingWriter` gzip NDJSON, segment roll, `RecordingStore` prune/list/export, Record/Stop state) | ~300 | ~2,700 |
 | Swing UI (`PluginDevKitPanel`, `ChecklistsTab`, `ScenariosTab` — 225 px safe) | ~550 | ~4,800 |
-| **Total `plugin-dev-kit-plugin` (`src/main/java`)** | **~3,250 LOC** | **~29,200 tokens (~14.6% of 200k limit)** |
+| **Total `plugin-dev-kit-plugin` (`src/main/java`)** | **~3,550 LOC** | **~31,900 tokens (~16% of 200k limit)** |
 
 *(Bundled scenario/checklist `.json` files in `src/main/resources/`, unit tests in `src/test/`, and `README.md` count as **0 tokens** toward the Hub bot's 200k limit.)*
 
@@ -356,13 +413,13 @@ Once `plugin-dev-kit-plugin` is in `~/Documents/dev/runelite_plugins/10-plugins-
 
 ### 6.2 Build Task Split & Effort Estimates
 
-Total estimated engineering effort: **~10–14 agent turns across 6 focused PRs** (~1 day wall-clock with parallel execution after **T1–T3** merge), eliminating ~9,500 lines of pending duplication and removing ~7,000 lines of existing duplication.
+Total estimated engineering effort: **~11–15 agent turns across 6 focused PRs** (T3 grew by one turn for §4.5) (~1 day wall-clock with parallel execution after **T1–T3** merge), eliminating ~9,500 lines of pending duplication and removing ~7,000 lines of existing duplication.
 
 | Task | Repo | Depends On | Scope | Effort |
 | --- | --- | --- | --- | --- |
 | **T1 — Scaffold `plugin-dev-kit-plugin` + Port Hub-Clean Scenarios Mode + `PluginMessage` Router** | `~/Documents/dev/runelite_plugins/10-plugins-owned/plugin-dev-kit-plugin` *(new repo via `scripts/new-plugin.sh "Plugin Dev Kit"`)* | None | Scaffold repo; fill `BRIEF.md` Phase 0 from §5; verify `Filepath.Chooser` via `javap`; port `scenarios/` to `src/main` fixing `R02`/`R04`/`R09`/`R10` (§5.3); implement dynamic Target picker (`PluginManager`), Tier 1 `PrivateBus`, Tier 2 `PluginMessage` router (`discover`, `register`, `fire-step`, `dry-run`), and `developerMode` gate. | Medium (3–4 turns) |
 | **T2 — Checklists Mode: Multi-Chunk JSON/Markdown Parser, 225 px UI, File Import & JSON/MD Export** | `plugin-dev-kit-plugin` | T1 | Implement `plugin-dev-kit.checklist/v1` model, `ChecklistChunkParser` (concatenated JSON, JSON arrays, Markdown ```` ```json ```` fences), `Filepath.Chooser` file loader, step cards (`Pass` / `Fail` / `Skip` / `Note` / `Seed`), tag filter, auto-saved progress, and clipboard + `Filepath` exporters (`results.json` + `results.md`). | Medium (2–3 turns) |
-| **T3 — 10 s Local-Player Failure Recorder, `RsnScrubber` & Masked Screenshot Capture** | `plugin-dev-kit-plugin` | T2 | Implement `EventRingBuffer` (`2048` cap, configurable `3..30s` default `10s`), `LoginBaselineGate`, the 8 local-player event subscribers + `ConfigChanged` secret redactor + `PluginMessage` log/probe capture, `RsnScrubber`, and `DrawManager.requestNextFrameListener` PNG capture with chatbox RSN mask; wire to step `Fail` click; run `scripts/preflight.sh --build` + `SwingDriver` headless UI tests + README screenshots. | Medium (2–3 turns) |
+| **T3 — 10 s Local-Player Failure Recorder, `RsnScrubber` & Masked Screenshot Capture** | `plugin-dev-kit-plugin` | T2 | Implement `EventRingBuffer` (`2048` cap, configurable `3..30s` default `10s`), `LoginBaselineGate`, the 8 local-player event subscribers + `ConfigChanged` secret redactor + `PluginMessage` log/probe capture, `RsnScrubber`, and `DrawManager.requestNextFrameListener` PNG capture with chatbox RSN mask; wire to step `Fail` click; run `scripts/preflight.sh --build` + `SwingDriver` headless UI tests + README screenshots. **Amended 12/10 (§4.5):** first re-run `runelite-compliance` for background recordings and write the verdict into `BRIEF.md` Phase 0; verify `GZIPOutputStream`/`ZipOutputStream` over `Filepath` passes `preflight.sh`; then add `RecordingWriter` (gzip NDJSON, 8 MB cap, ~2 s batched flush, 15 min segment roll), `RecordingStore` (list / prune to `maxRecordings` 10–30 default 30 / delete / export), **Record** / **Stop** buttons + `● REC` indicator, **Recordings** list, `fail` marker events, and config keys `maxRecordings` + `backgroundRecording`; tests T-ADV-10..16 and T-HP-6..8 (§7). | Medium–Large (3–4 turns) |
 | **T4 — Toolchain & Template Update (`runelite-plugin-dev`)** | `~/Documents/dev/runelite-plugin-dev` | T3 | Remove duplicated `ScenariosPlugin` / `ScenarioPanel` UI from `template/core/src/test`; add optional `template/modules/dev-kit-bridge/` (~60 lines, `developerMode`-gated); tighten `HubRulesTest` for `java.nio.*` (`R02`) and `new Gson` (`R10`); add `dev-loader.sh` default inclusion of `plugin-dev-kit`; update `SCENARIOS.md` and `LESSONS.md`. | Small (2 turns) |
 | **T5 — Migrate `Bank Views`, `Build Guard`, `Quest Route`, `Return Sets` & `Player Compare` (Tier 1 + Starter Checklists)** | 5 plugin repos (1 small PR per repo; parallelizable) | T3 | Delete `src/test/.../scenarios/` from `Bank Views`, `Build Guard`, and `Quest Route` (keeping `Quest Route` `src/main` untouched at ~195.8k tokens); supersede `RUNELITE-439` (`Return Sets`) and `RUNELITE-440` (`Player Compare`); add starter `docs/checklists/<slug>-smoke.json` in each repo. | Small (1 turn × 5 repos in parallel) |
 | **T6 — Add `DevKitBridge` + Starter Checklists to `GIM Utilities` & `Combat & Skilling Vitals`** | `group-ironman-plugin`, `combat-vitals-plugin` (1 PR each; parallelizable) | T3 | Supersede `RUNELITE-435` & `RUNELITE-433`; remove GIM's old `src/test/.../scenarios/` UI; wire `DevKitBridge` (`GimEventKinds`, `GroupService` forwarding, `DiscordSender` `DryRun`, Vitals overlay probes) + starter checklists. | Small–Medium (2 turns × 2 repos) |
@@ -383,6 +440,13 @@ Every test below runs headless (`-Djava.awt.headless=true`, zero `Robot`, zero l
 7. **T-ADV-7 (Ring buffer flood / login burst):** Fire `5,000` `VarbitChanged` events in a single tick (and during `GameState.LOGGING_IN`). Assert buffer size never exceeds `2,048`, older gameplay events are not wiped by a login sync burst, and expired events (`> windowSeconds` old) are excluded when `Fail` freezes the snapshot.
 8. **T-ADV-8 (Malformed multi-chunk paste atomicity):** Paste 3 JSON chunks where chunk 1 and chunk 3 are valid checklists and chunk 2 is missing `steps[1].expect`. Assert **zero** checklists are imported and the error message names `chunk 2` and `step 2`.
 9. **T-ADV-9 (Hub mechanical compliance):** Run `HubRulesTest` (extended with `java.nio.*`, `new Gson`, `javax.sound`, `System.out`, `Filepath.Unchecked`, `Desktop`, `Robot`) + `scripts/preflight.sh --build` + `python3 tools/tokens.py --check`. Assert `0` violations and `< 50,000` calibrated tokens.
+10. **T-ADV-10 (Background recording leaks what the buffer filters):** Run the T-ADV-1..3 inputs (non-local actors, human chat, RSNs, webhook config) with background recording on. Decompress every file in `recordings/` and assert `"EnemyPKer"`, `"Iron Vince"`, `"secret-token"` and every human chat line are absent from the bytes, not only from the exported report.
+11. **T-ADV-11 (Retention prune and clamp):** Create 35 recordings with `maxRecordings = 30`: assert the 5 oldest are deleted and the 30 newest remain. Set the value to `5`, `0`, `-1`, `99`: assert it clamps to `10`, `10`, `10`, `30`. A recording being written is never deleted even if it is the oldest.
+12. **T-ADV-12 (Size cap / flood):** Fire 5,000 `VarbitChanged` per tick for 60 simulated ticks. Assert each recording file stays `<= 8 MB` uncompressed, the writer rolls (background) or stops (manual) at the cap, the footer reports `dropped > 0`, and total disk use never exceeds `maxRecordings × 8 MB`.
+13. **T-ADV-13 (Recording name / label path traversal):** Give a manual recording the label `../../evil` or `a/b\c`. Assert the file name is the sanitized `man-<timestamp>[-label]` slug (`[a-z0-9-_]`), and nothing is written outside `plugin-data/plugin-dev-kit/recordings/`.
+14. **T-ADV-14 (Record/Stop state abuse):** Press Record twice, Stop with nothing recording, Stop twice, Record then log out then Stop. Assert at most one manual recording is open, no exception, no empty or zero-byte file left behind, and the logout closes the manual recording cleanly.
+15. **T-ADV-15 (Crash mid-write):** Kill the writer after N events without closing the gzip stream. Assert the next startup lists the file, reads every complete event (truncated tail tolerated), never throws in the **Recordings** list, and prunes it like any other.
+16. **T-ADV-16 (Write failure / disk full):** Make `Filepath.openOutputStream()` throw `IOException`. Assert the game thread never blocks or throws, the 10 s buffer and **Fail** snapshot still work, one sidebar notice appears (not one per event), and background recording retries on the next roll.
 
 ### 7.2 Happy-Path Functional & Headless UI Tests
 10. **T-HP-1 (Multi-chunk paste formats):** Verify `ChecklistChunkParser` imports 3 checklists from (a) concatenated `{...}\n\n{...}`, (b) `[{...}, {...}]`, (c) `{"checklists": [...]}`, and (d) a Markdown document containing prose + three ```` ```json ```` blocks.
@@ -390,6 +454,9 @@ Every test below runs headless (`-Djava.awt.headless=true`, zero `Robot`, zero l
 12. **T-HP-3 (Screenshot chatbox mask):** Pass a synthetic `765×503` `BufferedImage` with bright marker pixels in the chatbox RSN prompt region to the screenshot masker; assert the saved PNG masks the prompt region while preserving game canvas and sidebar pixels.
 13. **T-HP-4 (225 px Swing layout fit):** Render `PluginDevKitPanel` headless via `SwingDriver` at width `225 px` in both `Checklists` and `Scenarios` tabs; assert no `JButton` text elides (`...`) and all controls remain reachable.
 14. **T-HP-5 (`PluginMessage` round-trip):** Register a fake target plugin bridge on a shared `EventBus`; verify `discover` → `register` populates custom kinds in the Target's kind list, `fire-step` delivers custom fields, `dry-run` suppresses a simulated webhook and logs `dry-run-skipped`, and `probe-request` attaches `probe-response` lines to a failed checklist step.
+15. **T-HP-6 (Manual Record/Stop of any length):** Record for 45 simulated seconds (longer than the 10 s window), Stop. Assert one `man-*` recording contains events from the whole span, compresses to well under the raw size (assert ratio `>= 5x` on a representative fixture), and the 10 s buffer is unaffected.
+16. **T-HP-7 (Fail during recording):** Click **Fail** while a manual recording is open. Assert the Fail bundle still holds exactly the last 10 s (T-HP-2 behavior), and the open recording gains one `fail` marker with the step id and no duplicated event copy.
+17. **T-HP-8 (Look back, 225 px):** Roll the background recording several times, open **Recordings** headless at `225 px`. Assert rows are newest first, show kind / length / size, no button text elides, **Copy summary** yields scrubbed Markdown, and **Delete** removes the file and the row.
 
 ---
 
@@ -398,4 +465,26 @@ Every test below runs headless (`-Djava.awt.headless=true`, zero `Robot`, zero l
 To keep build tasks unblocked, this design adopts the following defaults (changeable in **T1** before first Hub publish, when `@ConfigGroup` freezes):
 
 1. **Plugin Display Name & Slug:** `Plugin Dev Kit` (`plugin-dev-kit`). Checked clean against Hub naming conventions and specific enough to satisfy `R20`.
-2. **Rollout Sequence:** Ship **T1–T3** locally first (`scripts/dev-loader.sh` + Windows share) and dogfood across our 7 owned plugins (**T4–T6**) for one test cycle before opening the `runelite/plugin-hub` PR, ensuring the frozen config keys and `PluginMessage` schema are battle-tested in real QA sessions first.
+2. **Rollout Sequence:** Ship **T1–T3** locally first (`scripts/dev-loader.sh` + Windows share) and dogfood across our 7 owned plugins (**T4–T6**) for one test cycle before opening the `runelite/plugin-hub` PR, ensuring the frozen config keys and `PluginMessage` schema are battle-tested in real QA sessions first. **Board confirmed 12/10** (card 1904): push this design PR, build T1–T6 locally, and only then submit to the Hub.
+3. **Config keys that freeze at first Hub publish** (new in 12/10 amendment): `maxRecordings` (10–30, default 30), `backgroundRecording` (default `true`), plus `windowSeconds` (3–30, default 10). Recording file names and the NDJSON event shape are also user-visible on export, so treat `plugin-dev-kit.recording/v1` as a versioned schema from the first build.
+4. **Agent additions the Board has not explicitly approved** (each easy to drop in T3): the `backgroundRecording` off switch; the 15 min background segment length and 8 MB per-recording cap (the Board gave only "small" and "10–30 recordings"); gzip NDJSON over SQLite.
+
+---
+
+## 9. Spec Interview (Q/A record)
+
+| # | Question | Answer |
+| --- | --- | --- |
+| 1 | What should it do? (Board 2026-11-19) | Checklist from pasted JSON (multiple chunks → multiple checklists), record the last ~10 s when a check fails, log actions; Scenarios as the other mode; shareable on RuneLite. |
+| 2 | Build now or design first? (agent recommendation, Board OK) | Design doc first (this task), then build tasks from it. |
+| 3 | How do we unblock the PR push and sequence the rollout? (card 1904, Board 2026-12-10) | **Push the PR and build T1–T6 locally before any Hub submit.** Dogfood across our 7 plugins via `dev-loader.sh` before freezing config keys and the `PluginMessage` schema on the Hub. |
+| 4 | What does the Record/Stop recorder amendment say? (card 3436, Board 2026-12-10) | **Manual Record/Stop buttons (capture any length; the 10 s buffer still dumps on Fail), AND always record everything in the background. Keep it small: compressed (zip, or rows in a small SQLite file), never big raw files. Keep only the last N recordings, a setting from 10 to 30 (default 30), oldest pruned automatically, so I can look back at something I did without redoing it.** → §4.5. |
+| 5 | Zip or SQLite for recordings? (agent resolution of Q4's "or") | One gzip'd NDJSON file per recording: no JDBC dependency on the Hub, appendable, prune = delete a file. SQLite revisited only if querying recordings becomes a need. |
+| 6 | Does "last N recordings" count manual and background together? (agent assumption, unconfirmed) | Yes, one shared limit, oldest first, never the one being written. |
+| 7 | What is one background "recording"? (agent assumption, unconfirmed) | A segment: rolls at login / world hop / logout or every 15 min. At 30 × 15 min the look-back is about 7.5 h of play. |
+
+---
+
+## 10. Status and Follow-On Tasks
+
+This task (`RUNELITE-483`) is design only: no plugin code. Per the task thread (12/10) the build is tracked under Dev Kit parent `RUNELITE-757`: this design = **3a (`RUNELITE-758`, host + panel)** + **3b (`RUNELITE-759`, constant recording)**. Section 4.5 is the spec for 3b. Open items for the Board: the unapproved additions in §8.4.
