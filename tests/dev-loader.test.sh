@@ -85,9 +85,12 @@ staypoint() { printf '\nTask %s: Fake task title\nmore detail\n' "$3"; }
 fake_gradlew() {
 	local a
 	printf '%s %s\n' "$PWD" "$*" >> "$FAKE_STATE/gradle.log"
+	# what the loading window would be showing right now
+	[ -f "$HOME/.runelite/dev-loader/progress" ] && cat "$HOME/.runelite/dev-loader/progress" >> "$FAKE_STATE/progress.seen"
 	for a in "$@"; do
 		case "$a" in
-		jar) mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
+		jar) [ -e "$FAKE_STATE/jar-fail" ] && [[ "$PWD" == *"$(cat "$FAKE_STATE/jar-fail")" ]] && return 1
+			mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
 		devLoaderPrintRun) # --exec's resolve step: print what `run` would start
 			[ -e "$FAKE_STATE/resolve-fail" ] && return 1
 			printf 'Some gradle chatter\nDEVLOADER_JAVA=%s\nDEVLOADER_WD=%s\nDEVLOADER_MAIN=net.example.FakeMain\n' "$FAKE_STATE/fake-java" "$PWD"
@@ -112,6 +115,9 @@ fake_gradlew() {
 make_fakes() {
 	export -f pgrep fzf gh pbcopy staypoint fake_gradlew
 	export DEV_LOADER_GRADLEW=fake_gradlew
+	# --exec and --progress open a loading window: never a real one from a test.
+	export -f fake_osascript
+	export DEV_LOADER_OSASCRIPT=fake_osascript
 }
 
 make_plugin() { # make_plugin <dir> <slug> <displayName>
@@ -586,6 +592,7 @@ make_fake_java() {
 		'pwd > "$FAKE_STATE/java.cwd"' \
 		'printf "%s\n" "$@" > "$FAKE_STATE/java.args"' \
 		'ls "$HOME/.runelite/sideloaded-plugins" > "$FAKE_STATE/java.sideloaded"' \
+		'cp "$HOME/.runelite/dev-loader/progress" "$FAKE_STATE/java.progress" 2>/dev/null' \
 		'[ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run"' \
 		'exit 0' > "$FAKE_STATE/fake-java"
 	chmod +x "$FAKE_STATE/fake-java"
@@ -633,6 +640,109 @@ test_exec_client_replaces_the_loader_process() {
 	# The EXIT trap died with the exec; the watcher must put everything back.
 	check "watcher restored the sideload folder" wait_for 15 bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
 	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+# ------------------------------------------------------ loading window (--exec)
+
+# Stands in for osascript: records its args and the status file it was started on.
+fake_osascript() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/osascript.calls"
+	cp "$HOME/.runelite/dev-loader/progress" "$FAKE_STATE/progress.at-start" 2>/dev/null
+	return 0
+}
+progress_env() { export -f fake_notify; export DEV_LOADER_NOTIFY=fake_notify; }
+progress_unenv() { unset DEV_LOADER_NOTIFY; }
+progress_field() { sed -n "s/^$1=//p" "$HOME/.runelite/dev-loader/progress" | tail -n 1; }
+# the texts the window would have shown, in order, without repeats
+progress_texts() { sed -n 's/^text=//p' "$FAKE_STATE/progress.seen" | uniq; }
+
+test_window_started_in_app_mode_with_status_file() {
+	two_plugins
+	make_fake_java
+	progress_env
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec --dock-name "RuneLite Dev" --dock-icon "$T/icon.icns" </dev/null >/dev/null
+	progress_unenv
+	wait_for 5 test -s "$FAKE_STATE/osascript.calls"
+	check "osascript ran exactly once" [ "$(wc -l < "$FAKE_STATE/osascript.calls" | tr -d ' ')" = 1 ]
+	local c
+	c=$(cat "$FAKE_STATE/osascript.calls")
+	check "JXA, not AppleScript" contains "$c" "-l JavaScript"
+	check "runs the shipped window script" contains "$c" "scripts/progress-window.js"
+	check "told the status file" contains "$c" "$RL/dev-loader/progress"
+	check "told the icon" contains "$c" "$T/icon.icns"
+	check "told the title" contains "$c" "RuneLite Dev"
+	check "told the log to open" contains "$c" "$RL/dev-loader/app.log"
+	check "status file existed before the window started" grep -q '^state=' "$FAKE_STATE/progress.at-start"
+	check "first line is the update step" grep -qx 'text=Updating plugins' "$FAKE_STATE/progress.at-start"
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_status_file_steps_in_order_and_done_before_exec() {
+	two_plugins
+	make_fake_java
+	progress_env
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >/dev/null
+	progress_unenv
+	local texts
+	texts=$(progress_texts | tr '\n' '|')
+	check "build steps then start, in order" contains "$texts" "Building GIM Utilities (1 of 2)|Building Combat Vitals (2 of 2)|Starting RuneLite"
+	local pcts prev=-1 p ok=1
+	pcts=$(sed -n 's/^percent=//p' "$FAKE_STATE/progress.seen" | tr '\n' ' ')
+	for p in $pcts; do [ "$p" -ge "$prev" ] 2>/dev/null || ok=0; prev=$p; done
+	check "percent never goes backwards ($pcts)" [ "$ok" = 1 ]
+	check "percent stays 0..100" [ "$prev" -le 100 ]
+	check "java saw state=done (written just before exec)" grep -qx 'state=done' "$FAKE_STATE/java.progress"
+	check "done is 100 percent" grep -qx 'percent=100' "$FAKE_STATE/java.progress"
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_window_never_in_terminal_mode() {
+	two_plugins
+	make_fake_java
+	progress_env
+	loader --plugins group-ironman --fast --no-prompt </dev/null >/dev/null
+	check "plain terminal run: no window" [ ! -e "$FAKE_STATE/osascript.calls" ]
+	check "plain terminal run: no status file" [ ! -e "$RL/dev-loader/progress" ]
+	loader --dry-run --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null
+	check "dry-run --exec: no window" [ ! -e "$FAKE_STATE/osascript.calls" ]
+	check "dry-run --exec: no status file" [ ! -e "$RL/dev-loader/progress" ]
+	progress_unenv
+}
+
+test_progress_flag_gives_window_without_exec() {
+	two_plugins
+	progress_env
+	loader --plugins group-ironman --fast --no-prompt --progress </dev/null >/dev/null
+	progress_unenv
+	wait_for 5 test -s "$FAKE_STATE/osascript.calls"
+	check "window started" [ -s "$FAKE_STATE/osascript.calls" ]
+	check "client still started by gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "window told it is done before gradle run" grep -qx 'state=done' "$RL/dev-loader/progress"
+}
+
+test_build_failure_shows_failing_plugin_and_log() {
+	two_plugins
+	make_fake_java
+	printf 'group-ironman-plugin' > "$FAKE_STATE/jar-fail"
+	progress_env
+	local rc=0
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >"$T/out" 2>&1 || rc=$?
+	progress_unenv
+	check "loader failed" [ "$rc" != 0 ]
+	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
+	check "window was started" [ -s "$FAKE_STATE/osascript.calls" ]
+	check "state=failed" [ "$(progress_field state)" = failed ]
+	check "names the failing plugin" contains "$(progress_field text)" "GIM Utilities"
+	check "points at the app log" [ "$(progress_field log)" = "$RL/dev-loader/app.log" ]
+}
+
+test_progress_text_cannot_inject_lines() {
+	make_plugin evil-plugin evil $'Evil\nstate=done'
+	progress_env
+	loader --plugins evil --fast --no-prompt --progress </dev/null >/dev/null
+	progress_unenv
+	check "a newline in a display name did not add a state line" [ "$(grep -c '^state=' "$FAKE_STATE/progress.seen")" = "$(grep -c '^text=' "$FAKE_STATE/progress.seen")" ]
+	check "state=done only written by the loader" [ "$(grep -c '^state=done' "$FAKE_STATE/progress.seen")" = 0 ]
 }
 
 test_exec_without_flag_keeps_gradle_run() {

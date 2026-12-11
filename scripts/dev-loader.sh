@@ -25,6 +25,9 @@
 #                                          this process IS the client JVM (RuneLite Dev.app passes it).
 #                                          A detached watcher restores everything when the client exits.
 #                                          Falls back to `./gradlew run` with a warning if that fails.
+#   scripts/dev-loader.sh --progress       show the loading window (on by itself with --exec; never in a
+#                                          plain terminal run): scripts/progress-window.js, fed by
+#                                          ~/.runelite/dev-loader/progress, which the loader rewrites per step
 #
 # --merge-all (also [m] at the unmerged-work prompt) works through every
 # plugin (or --plugins), oldest PR first. Skipped and listed, never merged:
@@ -110,6 +113,14 @@ DOCK_INIT_SCRIPT="${DEV_LOADER_DOCK_INIT:-$SCRIPT_DIR/perf/dock-name-init.gradle
 DOCK_NAME=""
 DOCK_ICON=""
 EXEC_CLIENT=0
+# The loading window (scripts/progress-window.js): on for --exec (RuneLite Dev.app)
+# and --progress, never for a plain terminal run. The loader writes the status
+# file at each step; the window only reads it.
+PROGRESS=0
+PROGRESS_ON=0
+PROGRESS_FILE="${DEV_LOADER_PROGRESS_FILE:-$RL_DIR/dev-loader/progress}"
+PROGRESS_JS="${DEV_LOADER_PROGRESS_JS:-$SCRIPT_DIR/progress-window.js}"
+PROGRESS_LOG="${DEV_LOADER_APP_LOG:-$RL_DIR/dev-loader/app.log}"
 PRINT_RUN_INIT_SCRIPT="${DEV_LOADER_PRINT_RUN_INIT:-$SCRIPT_DIR/perf/print-run-command-init.gradle}"
 NO_PROMPT=0
 PERF_LIVE_INTERVAL="${DEV_LOADER_PERF_LIVE_INTERVAL:-60}"
@@ -154,7 +165,7 @@ P_SRC=()
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
-die() { printf 'dev-loader: %s\n' "$*" >&2; exit 1; }
+die() { progress_fail "$*"; printf 'dev-loader: %s\n' "$*" >&2; exit 1; }
 is_dry() { [ "$DRY_RUN" = 1 ]; }
 
 # act <what> <command...>: run it, or under --dry-run only say what would run.
@@ -215,6 +226,7 @@ parse_args() {
 			;;
 		--dock-icon=*) DOCK_ICON=${1#*=} ;;
 		--exec) EXEC_CLIENT=1 ;;
+		--progress) PROGRESS=1 ;;
 		-h | --help) usage; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
 		esac
@@ -425,6 +437,7 @@ wait_for_client_exit() { # the client saves its profile on the way out; restore 
 on_exit() {
 	local rc=$?
 	trap - EXIT INT TERM
+	progress_fail "The loader stopped before the client started (status $rc)."
 	stop_perf_live
 	if [ "$CLEANUP_ARMED" = 2 ]; then # --install-only: only temporary worktrees to drop
 		remove_worktrees
@@ -1066,6 +1079,7 @@ build_plugin() { # build_plugin <index>: the launcher runs through `gradlew run`
 	[ "$FAST" = 1 ] || tasks+=(test)
 	is_sideloaded "$i" && tasks+=(jar)
 	[ "${#tasks[@]}" -gt 0 ] || return 0
+	progress_build "$((i + 1))" "${#P_DIR[@]}"
 	say "Building $name (${tasks[*]})"
 	act "build $name" run_gradle "${P_SRC[$i]}" "${tasks[@]}" || die "$name: build failed"
 }
@@ -1334,6 +1348,50 @@ notify() {
 	fi
 }
 
+# ------------------------------------------------------- loading window
+# The status file is the whole interface: key=value lines (state, percent, text,
+# log), rewritten whole and moved into place, so the window never reads half a
+# write. Values are one line: a plugin name with a newline in it cannot add a
+# key. Every function is a no-op unless the window is on, and never fatal.
+
+progress_wanted() { { [ "$EXEC_CLIENT" = 1 ] || [ "$PROGRESS" = 1 ]; } && ! is_dry; }
+
+# progress_set <state> <percent> <text>
+progress_set() {
+	[ "$PROGRESS_ON" = 1 ] || return 0
+	local text=${3//$'\n'/ }
+	text=${text//$'\r'/ }
+	{
+		printf 'state=%s\npercent=%s\ntext=%s\nlog=%s\n' "$1" "$2" "$text" "$PROGRESS_LOG"
+	} > "$PROGRESS_FILE.tmp" 2>/dev/null && mv -f "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" 2>/dev/null || true
+	return 0
+}
+
+# progress_start: write the first line, then start the window on it.
+progress_start() {
+	progress_wanted || return 0
+	mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+	PROGRESS_ON=1
+	progress_set building 2 "Updating plugins"
+	local osa=${DEV_LOADER_OSASCRIPT:-osascript}
+	nohup "$osa" -l JavaScript "$PROGRESS_JS" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" \
+		>>"$STATE_DIR/progress-window.log" 2>&1 </dev/null &
+	disown $! 2>/dev/null || true
+}
+
+# progress_build <index> <count>: the build steps share 10..85 percent.
+progress_build() {
+	progress_set building $((10 + 75 * ($1 - 1) / $2)) "Building ${P_NAME[$1 - 1]} ($1 of $2)"
+}
+
+progress_fail() {
+	[ "$PROGRESS_ON" = 1 ] || return 0
+	progress_set failed 100 "$1"
+	PROGRESS_ON=0 # the failed line stays; the window outlives this process
+}
+
+progress_done() { progress_set done 100 "Starting RuneLite"; PROGRESS_ON=0; }
+
 # Detached watcher for --exec. The EXIT trap that normally puts everything back
 # dies with the exec, so a separate process waits for the client PID (the same
 # PID as this loader) to go away, then runs --restore and the perf summary.
@@ -1397,6 +1455,7 @@ exec_client() {
 	[ -d "$wd" ] || wd=${P_SRC[0]}
 	cd "$wd" || { warn "--exec: cannot cd to $wd; using ./gradlew run."; return 1; }
 	notify "Starting ${DOCK_NAME:-RuneLite Dev}"
+	progress_done # just before the exec; the window closes on it
 	say "Exec: $java ${jvm[*]+${jvm[*]}} -cp <classpath> $main ${cargs[*]}"
 	trap - EXIT INT TERM
 	CLEANUP_ARMED=0
@@ -1449,6 +1508,7 @@ launch() {
 		say "Note: no Jagex launcher credentials file. Log in with the client's Jagex account panel, or see the README."
 	say "Launching the dev client from ${P_NAME[0]}${others:+ with ${others#, } sideloaded}. Close it to put everything back."
 	act "forget any earlier dev session" rm -f "$STATE_DIR/session"
+	progress_set building 88 "Starting RuneLite"
 	if [ "$EXEC_CLIENT" = 1 ] && ! is_dry; then
 		if [ "$PERF_LIVE" = 1 ]; then
 			warn "--exec cannot run the live perf view (it needs this process to stay); using ./gradlew run."
@@ -1456,6 +1516,7 @@ launch() {
 			exec_client "$args" "${gradle_args[@]}" # returns only when it could not exec
 		fi
 	fi
+	progress_done # not exec'd (terminal mode, --progress, or the exec fell back): the client starts now
 	start_perf_live
 	if is_dry; then
 		if [ "$PERF" = 1 ]; then
@@ -1510,6 +1571,7 @@ main() {
 	else
 		refuse_if_running
 		arm_cleanup
+		progress_start
 	fi
 	select_plugins
 	notify "Building ${#P_DIR[@]} plugins..."
