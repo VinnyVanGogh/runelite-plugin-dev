@@ -617,6 +617,9 @@ test_exec_client_replaces_the_loader_process() {
 	check "dock init passed to the resolve step" grep -q 'dock-name-init.gradle' "$FAKE_STATE/gradle.log"
 	local a="$FAKE_STATE/java.args"
 	check "jvm arg kept" grep -qx -- '-Xmx512m' "$a"
+	# The fake Gradle reports no -ea (as real Gradle does: it is enableAssertions,
+	# not a jvm arg). RuneLite's dev main dies without it, so java must get it.
+	check "java got -ea exactly once" [ "$(grep -cx -- '-ea' "$a")" = 1 ]
 	check "add-exports kept" grep -qx -- '--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED' "$a"
 	check "dock name present once" [ "$(grep -c -- '^-Xdock:name=RuneLite Dev$' "$a")" = 1 ]
 	check "dock icon present" grep -qx -- "-Xdock:icon=$T/icon.icns" "$a"
