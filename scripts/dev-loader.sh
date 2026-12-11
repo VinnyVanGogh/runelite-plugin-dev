@@ -121,6 +121,9 @@ PROGRESS_ON=0
 PROGRESS_FILE="${DEV_LOADER_PROGRESS_FILE:-$RL_DIR/dev-loader/progress}"
 PROGRESS_JS="${DEV_LOADER_PROGRESS_JS:-$SCRIPT_DIR/progress-window.js}"
 PROGRESS_LOG="${DEV_LOADER_APP_LOG:-$RL_DIR/dev-loader/app.log}"
+PROGRESS_FAIL_CLOSE="${DEV_LOADER_PROGRESS_FAIL_CLOSE:-20}" # seconds the failure window stays up
+PROGRESS_PID=""
+PROGRESS_STARTED=""
 PRINT_RUN_INIT_SCRIPT="${DEV_LOADER_PRINT_RUN_INIT:-$SCRIPT_DIR/perf/print-run-command-init.gradle}"
 NO_PROMPT=0
 PERF_LIVE_INTERVAL="${DEV_LOADER_PERF_LIVE_INTERVAL:-60}"
@@ -1374,9 +1377,13 @@ progress_start() {
 	PROGRESS_ON=1
 	progress_set building 2 "Updating plugins"
 	local osa=${DEV_LOADER_OSASCRIPT:-osascript}
-	nohup "$osa" -l JavaScript "$PROGRESS_JS" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" \
+	# Not `nohup`: it is an external command and cannot run a shell function (the
+	# tests' fake osascript). disown keeps the shell's exit from hanging it up.
+	"$osa" -l JavaScript "$PROGRESS_JS" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" "$PROGRESS_FAIL_CLOSE" \
 		>>"$STATE_DIR/progress-window.log" 2>&1 </dev/null &
-	disown $! 2>/dev/null || true
+	PROGRESS_PID=$!
+	PROGRESS_STARTED=$(ps -p "$PROGRESS_PID" -o lstart= 2>/dev/null || true)
+	disown "$PROGRESS_PID" 2>/dev/null || true
 }
 
 # progress_build <index> <count>: the build steps share 10..85 percent.
@@ -1384,10 +1391,25 @@ progress_build() {
 	progress_set building $((10 + 75 * ($1 - 1) / $2)) "Building ${P_NAME[$1 - 1]} ($1 of $2)"
 }
 
+# progress_fail <text>: the window shows the text and "Show log", then closes
+# itself after PROGRESS_FAIL_CLOSE seconds (Board 2026-12-11). The terminal gets
+# the log path. This process is about to exit, so a detached timer also kills the
+# window a few seconds after that deadline: a window that cannot close itself
+# (stuck, or never read the file) must not be left behind.
 progress_fail() {
 	[ "$PROGRESS_ON" = 1 ] || return 0
 	progress_set failed 100 "$1"
-	PROGRESS_ON=0 # the failed line stays; the window outlives this process
+	PROGRESS_ON=0 # the failed line stays until the window closes itself
+	printf 'dev-loader: log: %s\n' "$PROGRESS_LOG" >&2
+	local pid=${PROGRESS_PID:-} started=${PROGRESS_STARTED:-}
+	[ -n "$pid" ] || return 0
+	(
+		sleep $((PROGRESS_FAIL_CLOSE + 5))
+		# same process as started (not a reused pid): same start time
+		[ "$(ps -p "$pid" -o lstart= 2>/dev/null || true)" = "$started" ] && kill "$pid" 2>/dev/null
+		exit 0
+	) >/dev/null 2>&1 </dev/null &
+	disown $! 2>/dev/null || true
 }
 
 progress_done() { progress_set done 100 "Starting RuneLite"; PROGRESS_ON=0; }

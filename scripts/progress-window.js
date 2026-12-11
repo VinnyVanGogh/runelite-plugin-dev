@@ -1,17 +1,18 @@
 // The "RuneLite Dev" loading window: a small native panel, JXA + the ObjC
 // bridge, so no Xcode and no dependency. Started by scripts/dev-loader.sh:
 //
-//   osascript -l JavaScript progress-window.js <status file> <icon> <title> <log>
+//   osascript -l JavaScript progress-window.js <status file> <icon> <title> <log> [fail-close seconds]
 //
 // It only reads. The loader rewrites <status file> at every step:
 //
 //   state=building|done|failed   percent=0..100   text=one line   log=path
 //
 // building: shows text and the bar. done: closes. failed: shows the text (the
-// failing plugin) and a "Show log" button that opens <log>; closing the window
-// ends this process. As a backstop it also closes 60 seconds after the loader
-// said it was starting the client, and 30 minutes after it opened at all, so a
-// loader that died without a word cannot leave it up forever.
+// failing plugin) and a "Show log" button that opens <log>, then closes itself
+// after <fail-close seconds> (default 20); closing the window ends this process
+// sooner. As a backstop it also closes 60 seconds after the loader said it was
+// starting the client, and 30 minutes after it opened at all, so a loader that
+// died without a word cannot leave it up forever.
 
 ObjC.import('Cocoa');
 
@@ -31,6 +32,9 @@ function run(argv) {
 	var iconPath = argv[1] || '';
 	var title = argv[2] || 'RuneLite Dev';
 	var logPath = argv[3] || '';
+	var failClose = parseFloat(argv[4]);
+	if (isNaN(failClose) || failClose <= 0) failClose = 20; // seconds the failure stays up
+	var failedAt = 0;
 	var startedAt = Date.now();
 	var startingSince = 0;
 
@@ -93,6 +97,7 @@ function run(argv) {
 					}
 					if (state === 'failed' && !failed) {
 						failed = true;
+						failedAt = Date.now();
 						button.hidden = false;
 						bar.hidden = true;
 						win.title = title + ' - could not start';
@@ -101,6 +106,8 @@ function run(argv) {
 						if (!startingSince) startingSince = Date.now();
 						if (Date.now() - startingSince > 60000) $.NSApp.terminate(null);
 					}
+					// The failure stays up failClose seconds (Board 2026-12-11), then closes itself.
+					if (failed && Date.now() - failedAt > failClose * 1000) $.NSApp.terminate(null);
 					if (!failed && Date.now() - startedAt > 30 * 60000) $.NSApp.terminate(null);
 				}
 			},

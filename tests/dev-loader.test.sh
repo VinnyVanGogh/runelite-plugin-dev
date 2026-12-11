@@ -672,6 +672,7 @@ test_window_started_in_app_mode_with_status_file() {
 	check "told the icon" contains "$c" "$T/icon.icns"
 	check "told the title" contains "$c" "RuneLite Dev"
 	check "told the log to open" contains "$c" "$RL/dev-loader/app.log"
+	check "told how long a failure stays up" contains "$c" "app.log 20"
 	check "status file existed before the window started" grep -q '^state=' "$FAKE_STATE/progress.at-start"
 	check "first line is the update step" grep -qx 'text=Updating plugins' "$FAKE_STATE/progress.at-start"
 	wait_for 15 test ! -e "$RL/dev-loader/pid"
@@ -685,7 +686,8 @@ test_status_file_steps_in_order_and_done_before_exec() {
 	progress_unenv
 	local texts
 	texts=$(progress_texts | tr '\n' '|')
-	check "build steps then start, in order" contains "$texts" "Building GIM Utilities (1 of 2)|Building Combat Vitals (2 of 2)|Starting RuneLite"
+	# The first plugin is the host: `gradlew run` builds it, so only the others get a step.
+	check "build steps then start, in order" contains "$texts" "Building Combat Vitals (2 of 2)|Starting RuneLite"
 	local pcts prev=-1 p ok=1
 	pcts=$(sed -n 's/^percent=//p' "$FAKE_STATE/progress.seen" | tr '\n' ' ')
 	for p in $pcts; do [ "$p" -ge "$prev" ] 2>/dev/null || ok=0; prev=$p; done
@@ -723,7 +725,8 @@ test_progress_flag_gives_window_without_exec() {
 test_build_failure_shows_failing_plugin_and_log() {
 	two_plugins
 	make_fake_java
-	printf 'group-ironman-plugin' > "$FAKE_STATE/jar-fail"
+	# the second plugin: the first is the host and is never built as a jar
+	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
 	progress_env
 	local rc=0
 	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >"$T/out" 2>&1 || rc=$?
@@ -732,17 +735,50 @@ test_build_failure_shows_failing_plugin_and_log() {
 	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
 	check "window was started" [ -s "$FAKE_STATE/osascript.calls" ]
 	check "state=failed" [ "$(progress_field state)" = failed ]
-	check "names the failing plugin" contains "$(progress_field text)" "GIM Utilities"
+	check "names the failing plugin" contains "$(progress_field text)" "Combat Vitals"
 	check "points at the app log" [ "$(progress_field log)" = "$RL/dev-loader/app.log" ]
+	check "terminal gets the log path" contains "$(cat "$T/out")" "dev-loader: log: $RL/dev-loader/app.log"
+}
+
+# A window that stays up on its own: the real osascript is one process, so the
+# fake replaces its own subshell with sleep and records that PID.
+fake_osascript_hangs() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/osascript.calls"
+	bash -c 'echo $PPID' > "$FAKE_STATE/osascript.pid"
+	exec sleep 120
+}
+
+# Board 2026-12-11: the failure window closes itself (20s; here 1s), and the
+# loader leaves no osascript behind even if the window never closes itself.
+test_failed_window_is_closed_and_not_left_behind() {
+	two_plugins
+	make_fake_java
+	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
+	export -f fake_osascript_hangs
+	export DEV_LOADER_OSASCRIPT=fake_osascript_hangs
+	export DEV_LOADER_PROGRESS_FAIL_CLOSE=1
+	progress_env
+	local rc=0 pid
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >"$T/out" 2>&1 || rc=$?
+	progress_unenv
+	unset DEV_LOADER_PROGRESS_FAIL_CLOSE
+	pid=$(cat "$FAKE_STATE/osascript.pid" 2>/dev/null)
+	check "loader failed" [ "$rc" != 0 ]
+	check "window told the fail-close seconds" grep -q ' 1$' "$FAKE_STATE/osascript.calls"
+	check "window process is up right after the failure" kill -0 "${pid:-0}"
+	check "window process is gone after the deadline (no osascript left behind)" wait_for 20 bash -c "! kill -0 '${pid:-0}' 2>/dev/null"
+	kill "${pid:-0}" 2>/dev/null
+	return 0
 }
 
 test_progress_text_cannot_inject_lines() {
-	make_plugin evil-plugin evil $'Evil\nstate=done'
-	progress_env
-	loader --plugins evil --fast --no-prompt --progress </dev/null >/dev/null
-	progress_unenv
-	check "a newline in a display name did not add a state line" [ "$(grep -c '^state=' "$FAKE_STATE/progress.seen")" = "$(grep -c '^text=' "$FAKE_STATE/progress.seen")" ]
-	check "state=done only written by the loader" [ "$(grep -c '^state=done' "$FAKE_STATE/progress.seen")" = 0 ]
+	local f="$T/status"
+	# a plugin name is shown in the text: newlines in it must not add keys
+	DEV_LOADER_PROGRESS_FILE="$f" bash -c 'source "$1"; PROGRESS_ON=1; progress_set building 5 "$2"' x "$LOADER" $'Evil\nstate=done\r\nlog=/etc/passwd'
+	check "still exactly four lines" [ "$(wc -l < "$f" | tr -d ' ')" = 4 ]
+	check "state stayed building" [ "$(sed -n 's/^state=//p' "$f")" = building ]
+	check "log was not overridden" [ "$(sed -n 's/^log=//p' "$f")" != /etc/passwd ]
+	check "the name is still shown, on one line" grep -qx 'text=Evil state=done  log=/etc/passwd' "$f"
 }
 
 test_exec_without_flag_keeps_gradle_run() {
