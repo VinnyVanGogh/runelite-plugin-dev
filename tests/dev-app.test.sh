@@ -43,8 +43,8 @@ setup() {
 	export -f pgrep fake_gradlew gh
 	export DEV_LOADER_GRADLEW=fake_gradlew
 	# The app shows a loading window; never open a real one from a test.
-	export -f fake_osascript
-	export DEV_LOADER_OSASCRIPT=fake_osascript
+	export -f fake_progress_java
+	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java
 }
 
 teardown() { rm -rf "$T"; }
@@ -53,8 +53,8 @@ teardown() { rm -rf "$T"; }
 pgrep() { return 1; } # no RuneLite is running
 gh() { return 0; }    # no open PRs
 
-# Stands in for the loading window's osascript: records the call, shows nothing.
-fake_osascript() { printf '%s\n' "$*" >> "$FAKE_STATE/osascript.calls"; }
+# Stands in for the java that runs the loading window: records the call, shows nothing.
+fake_progress_java() { printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"; }
 
 # Stands in for the osascript call that raises the running client's window.
 fake_activate() { echo "$*" >> "$FAKE_STATE/activated"; }
@@ -175,15 +175,19 @@ test_app_launch_shows_loading_window_with_the_bundle_icon() {
 	build_app
 	DEV_APP_REPO="$REPO" bash "$APP/Contents/MacOS/runelite-dev" </dev/null >/dev/null 2>&1
 	local c
-	c=$(cat "$FAKE_STATE/osascript.calls" 2>/dev/null)
-	check "window script started once" [ "$(grep -c 'progress-window.js' "$FAKE_STATE/osascript.calls")" = 1 ]
+	c=$(cat "$FAKE_STATE/progress.calls" 2>/dev/null)
+	check "window started once" [ "$(grep -c 'ProgressWindow.java' "$FAKE_STATE/progress.calls")" = 1 ]
 	check "window got the bundle icon" bash -c '[[ "$1" == *"RuneLite Dev.app/Contents/Resources/icon.icns"* ]]' _ "$c"
 	check "window titled RuneLite Dev" bash -c '[[ "$1" == *"RuneLite Dev"* ]]' _ "$c"
 }
 
-test_progress_window_script_compiles() {
-	command -v osacompile >/dev/null 2>&1 || return 0 # not macOS
-	check "progress-window.js is valid JXA" osacompile -l JavaScript -o "$T/progress-window.scpt" "$REPO/scripts/progress-window.js"
+# The window is Java, which cannot read .icns: the bundle carries icon.png beside it.
+test_app_bundle_has_a_png_icon_for_the_window() {
+	make_icon_png "$T/icon.png"
+	bash "$BUILD_APP" --out "$T/Apps" --repo "$REPO" --icon "$T/icon.png" >"$T/build.out" 2>&1
+	local png="$T/Apps/RuneLite Dev.app/Contents/Resources/icon.png"
+	check "icon.png present" [ -s "$png" ]
+	check "icon.png is a PNG" [ "$(head -c 4 "$png" | tail -c 3)" = PNG ]
 }
 
 test_app_second_launch_with_live_pid_starts_no_second_client() {

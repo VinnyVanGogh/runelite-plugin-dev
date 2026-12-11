@@ -80,6 +80,9 @@ iconutil -c icns "$ICONSET" -o "$WORK/icon.icns" || die "iconutil failed"
 NEW="$WORK/$APP_NAME.app"
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
 cp "$WORK/icon.icns" "$NEW/Contents/Resources/icon.icns"
+# The loading window (scripts/ProgressWindow.java) is Java: it cannot read .icns, so the
+# bundle carries a small PNG of the same icon beside it.
+cp "$ICONSET/icon_128x128@2x.png" "$NEW/Contents/Resources/icon.png" || die "could not copy the window icon"
 
 cat > "$NEW/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -11,6 +11,10 @@ import org.gradle.api.tasks.JavaExec
 // Output, one value per line, prefixed so Gradle's other chatter is ignored:
 //   DEVLOADER_JAVA=<path>   DEVLOADER_WD=<dir>   DEVLOADER_MAIN=<class>
 //   DEVLOADER_CP=<classpath>   DEVLOADER_JVMARG=<one jvm argument>  (repeated)
+//   DEVLOADER_JVMARG_EXPLICIT=<one argument from the task's own jvmArgs>  (repeated)
+//   DEVLOADER_ASSERT=<run.enableAssertions>
+// NOT YET RUN AGAINST A REAL GRADLE BUILD: agent runs cannot start Gradle. The loader
+// does not depend on what is printed here for -ea (see exec_jvm_finish in dev-loader.sh).
 
 gradle.projectsEvaluated {
 	gradle.rootProject.allprojects { proj ->
@@ -35,6 +39,22 @@ gradle.projectsEvaluated {
 				println "DEVLOADER_MAIN=${runTask.mainClass.orNull}"
 				println "DEVLOADER_CP=${runTask.classpath.asPath}"
 				runTask.allJvmArgs.each { println "DEVLOADER_JVMARG=${it}" }
+				// The run task's own jvmArgs (-ea, --add-exports, JFR, -Xdock:name) and its
+				// argument providers, listed again on their own. On the Board's Mac the
+				// exec'd client got none of them from allJvmArgs (2026-12-11); the loader
+				// adds whatever allJvmArgs did not list and logs what it had to add.
+				try {
+					runTask.jvmArgs?.each { println "DEVLOADER_JVMARG_EXPLICIT=${it}" }
+				} catch (Throwable ignored) {
+					// not available: the loader's own checks still apply
+				}
+				try {
+					runTask.jvmArgumentProviders?.each { p ->
+						p.asArguments()?.each { println "DEVLOADER_JVMARG_EXPLICIT=${it}" }
+					}
+				} catch (Throwable ignored) {
+					// not available: the loader's own checks still apply
+				}
 				// Gradle parses "-ea" out of jvmArgs into the enableAssertions flag, so it
 				// may be missing from allJvmArgs even though `run` starts with it. Report
 				// the flag; the loader turns it back into -ea (the client dies at startup

@@ -26,7 +26,7 @@
 #                                          A detached watcher restores everything when the client exits.
 #                                          Falls back to `./gradlew run` with a warning if that fails.
 #   scripts/dev-loader.sh --progress       show the loading window (on by itself with --exec; never in a
-#                                          plain terminal run): scripts/progress-window.js, fed by
+#                                          plain terminal run): scripts/ProgressWindow.java, fed by
 #                                          ~/.runelite/dev-loader/progress, which the loader rewrites per step
 #
 # --merge-all (also [m] at the unmerged-work prompt) works through every
@@ -113,13 +113,14 @@ DOCK_INIT_SCRIPT="${DEV_LOADER_DOCK_INIT:-$SCRIPT_DIR/perf/dock-name-init.gradle
 DOCK_NAME=""
 DOCK_ICON=""
 EXEC_CLIENT=0
-# The loading window (scripts/progress-window.js): on for --exec (RuneLite Dev.app)
-# and --progress, never for a plain terminal run. The loader writes the status
-# file at each step; the window only reads it.
+# The loading window (scripts/ProgressWindow.java, a Swing window run by the JDK's
+# single-file launcher): on for --exec (RuneLite Dev.app) and --progress, never for a
+# plain terminal run. The loader writes the status file at each step; the window only
+# reads it. (It replaced an osascript/JXA window that never appeared, 2026-12-11.)
 PROGRESS=0
 PROGRESS_ON=0
 PROGRESS_FILE="${DEV_LOADER_PROGRESS_FILE:-$RL_DIR/dev-loader/progress}"
-PROGRESS_JS="${DEV_LOADER_PROGRESS_JS:-$SCRIPT_DIR/progress-window.js}"
+PROGRESS_SRC="${DEV_LOADER_PROGRESS_SRC:-$SCRIPT_DIR/ProgressWindow.java}"
 PROGRESS_LOG="${DEV_LOADER_APP_LOG:-$RL_DIR/dev-loader/app.log}"
 PROGRESS_FAIL_CLOSE="${DEV_LOADER_PROGRESS_FAIL_CLOSE:-20}" # seconds the failure window stays up
 PROGRESS_PID=""
@@ -1370,16 +1371,34 @@ progress_set() {
 	return 0
 }
 
+# progress_java: the java that runs the window (a JDK 11+: it runs the .java file itself).
+# Dev.app starts with a bare PATH, so JAVA_HOME and /usr/libexec/java_home come first.
+progress_java() {
+	local j
+	if [ -n "${DEV_LOADER_PROGRESS_JAVA:-}" ]; then printf '%s' "$DEV_LOADER_PROGRESS_JAVA"; return 0; fi
+	if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then printf '%s' "$JAVA_HOME/bin/java"; return 0; fi
+	if [ -x /usr/libexec/java_home ] && j=$(/usr/libexec/java_home 2>/dev/null) && [ -x "$j/bin/java" ]; then
+		printf '%s' "$j/bin/java"
+		return 0
+	fi
+	command -v java
+}
+
 # progress_start: write the first line, then start the window on it.
 progress_start() {
 	progress_wanted || return 0
 	mkdir -p "$STATE_DIR" 2>/dev/null || return 0
 	PROGRESS_ON=1
 	progress_set building 2 "Updating plugins"
-	local osa=${DEV_LOADER_OSASCRIPT:-osascript}
-	# Not `nohup`: it is an external command and cannot run a shell function (the
-	# tests' fake osascript). disown keeps the shell's exit from hanging it up.
-	"$osa" -l JavaScript "$PROGRESS_JS" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" "$PROGRESS_FAIL_CLOSE" \
+	local java
+	java=$(progress_java) || { warn "no java found for the loading window; continuing without it."; return 0; }
+	# UIElement: no Dock icon of its own (the client owns the Dock icon). headless=false
+	# in case JAVA_TOOL_OPTIONS says otherwise. The last argument is this loader's PID:
+	# the window closes itself if the loader dies without a word. Not `nohup`: it
+	# cannot run a shell function (the tests' fake java). disown keeps the shell's exit
+	# from hanging it up.
+	"$java" -Djava.awt.headless=false -Dapple.awt.UIElement=true -XX:TieredStopAtLevel=1 \
+		"$PROGRESS_SRC" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" "$PROGRESS_FAIL_CLOSE" "$$" \
 		>>"$STATE_DIR/progress-window.log" 2>&1 </dev/null &
 	PROGRESS_PID=$!
 	PROGRESS_STARTED=$(ps -p "$PROGRESS_PID" -o lstart= 2>/dev/null || true)
@@ -1477,13 +1496,59 @@ exec_classpath_check() {
 	return 0
 }
 
+# exec_jvm_finish: EXEC_JVM is what Gradle's allJvmArgs listed, EXEC_JVMX what the run
+# task's own jvmArgs listed. Board 2026-12-11, twice: Dev.app's exec'd client died with
+# "Assertions are not enabled, add -ea to your VM options" because the java line had
+# the default -D properties and none of `run`'s own arguments (no -ea, no
+# --add-exports, no JFR). Gradle's view of them is not something to trust blindly, so:
+#   1. add the explicit jvmArgs allJvmArgs did not list;
+#   2. then make sure what RuneLite's developer client cannot start without is there,
+#      whatever Gradle said: -ea (unless -da was asked for by name), and on macOS the
+#      com.apple.eawt export (RuneLite's OSXFullScreenAdapter dies without it).
+#      Every addition is logged, so app.log says where the line came from;
+#   3. if perf monitoring is on and JFR still is not in the line, add it.
+# Bash 3.2 (no namerefs): works on the EXEC_JVM and EXEC_JVMX globals.
+EXEC_JVM=()
+EXEC_JVMX=()
+exec_jvm_finish() {
+	local a x seen have_ea=0 have_da=0 have_exports=0 have_jfr=0 q
+	for x in ${EXEC_JVMX[@]+"${EXEC_JVMX[@]}"}; do
+		seen=0
+		for a in ${EXEC_JVM[@]+"${EXEC_JVM[@]}"}; do [ "$a" = "$x" ] && { seen=1; break; }; done
+		[ "$seen" = 1 ] || EXEC_JVM+=("$x")
+	done
+	for a in ${EXEC_JVM[@]+"${EXEC_JVM[@]}"}; do
+		case "$a" in
+		-ea | -enableassertions) have_ea=1 ;;
+		-da | -disableassertions) have_da=1 ;;
+		*com.apple.eawt*) have_exports=1 ;;
+		-XX:StartFlightRecording*) have_jfr=1 ;;
+		esac
+	done
+	if [ "$have_ea" = 0 ] && [ "$have_da" = 0 ]; then
+		EXEC_JVM+=("-ea")
+		say "Exec: added -ea (Gradle did not list it; the client refuses to start without it)."
+	fi
+	if [ "$have_exports" = 0 ] && [ "${DEV_LOADER_UNAME:-$(uname -s)}" = Darwin ]; then
+		EXEC_JVM+=("--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED")
+		say "Exec: added --add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED (Gradle did not list it; the macOS client needs it)."
+	fi
+	if [ "$have_jfr" = 0 ] && [ "$PERF" = 1 ] && [ -n "${PERF_FILE:-}" ]; then
+		q=$PERF_FILE
+		case "$q" in *" "* | *,*) q="\"$q\"" ;; esac
+		EXEC_JVM+=("-XX:FlightRecorderOptions=stackdepth=128" "-XX:StartFlightRecording=dumponexit=true,filename=$q,settings=profile,disk=true,maxsize=256m")
+		say "Exec: added the JFR flags for $PERF_FILE (Gradle did not list them)."
+	fi
+	return 0
+}
+
 # exec_client <client args> <gradle run args...>: ask Gradle for the host
 # plugin's `run` command (the same init scripts, so JFR and -Xdock:name are in
 # the JVM args) and `exec java` with it. Returns only if that is not possible.
 exec_client() {
 	local cargs_str=$1 a n=0 rc=0 line out java="" wd="" main="" cp="" assert=unknown
 	shift
-	local -a resolve=(-q devLoaderPrintRun --init-script "$PRINT_RUN_INIT_SCRIPT") jvm=() cargs=()
+	local -a resolve=(-q devLoaderPrintRun --init-script "$PRINT_RUN_INIT_SCRIPT") jvm=() jvmx=() cargs=()
 	[ -f "$PRINT_RUN_INIT_SCRIPT" ] || { warn "--exec: $PRINT_RUN_INIT_SCRIPT is missing; using ./gradlew run."; return 1; }
 	for a in "$@"; do # drop "run" and "--args=...": the print task takes the init scripts only
 		n=$((n + 1))
@@ -1497,6 +1562,7 @@ exec_client() {
 		DEVLOADER_MAIN=*) main=${line#*=} ;;
 		DEVLOADER_CP=*) cp=${line#*=} ;;
 		DEVLOADER_JVMARG=*) jvm+=("${line#*=}") ;;
+		DEVLOADER_JVMARG_EXPLICIT=*) jvmx+=("${line#*=}") ;;
 		DEVLOADER_ASSERT=*) assert=${line#*=} ;;
 		esac
 	done <<< "$out"
@@ -1504,16 +1570,11 @@ exec_client() {
 		warn "--exec: could not resolve the run command from Gradle (status $rc, main '${main}', classpath $([ -n "$cp" ] && echo set || echo empty), java '${java}'${java:+ $([ -x "$java" ] && echo executable || echo not executable)}); using ./gradlew run."
 		return 1
 	fi
-	# Gradle folds "-ea" into JavaExec.enableAssertions, so allJvmArgs can miss it.
-	# RuneLite's dev main refuses to start without it, so restore it unless the run
-	# task explicitly has assertions off or already lists an assertion flag.
-	if [ "$assert" != false ]; then
-		local have_ea=0
-		for a in ${jvm[@]+"${jvm[@]}"}; do
-			case "$a" in -ea | -enableassertions | -da | -disableassertions) have_ea=1 ;; esac
-		done
-		[ "$have_ea" = 1 ] || jvm+=("-ea")
-	fi
+	say "Resolved run command: ${#jvm[@]} JVM args from Gradle's allJvmArgs, ${#jvmx[@]} from its explicit jvmArgs; run.enableAssertions=$assert"
+	EXEC_JVM=(${jvm[@]+"${jvm[@]}"})
+	EXEC_JVMX=(${jvmx[@]+"${jvmx[@]}"})
+	exec_jvm_finish
+	jvm=(${EXEC_JVM[@]+"${EXEC_JVM[@]}"})
 	[ -n "$DOCK_ICON" ] && [ -f "$DOCK_ICON" ] && jvm+=("-Xdock:icon=$DOCK_ICON")
 	if [ -n "$DOCK_NAME" ]; then
 		local have=0
