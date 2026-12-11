@@ -1376,6 +1376,13 @@ exec_client() {
 		warn "--exec: could not resolve the run command from Gradle (status $rc, main '${main}', classpath $([ -n "$cp" ] && echo set || echo empty), java '${java}'${java:+ $([ -x "$java" ] && echo executable || echo not executable)}); using ./gradlew run."
 		return 1
 	fi
+	# RuneLite's dev main (ExternalPluginManager.loadBuiltin) refuses to start
+	# without assertions: "Assertions are not enabled, add '-ea'". `gradlew run`
+	# gets it from the build, but Gradle reports it as JavaExec.enableAssertions,
+	# not in allJvmArgs, so the exec'd java must always add it.
+	local have_ea=0
+	for a in ${jvm[@]+"${jvm[@]}"}; do case "$a" in -ea | -enableassertions) have_ea=1 ;; esac; done
+	[ "$have_ea" = 1 ] || jvm=(-ea ${jvm[@]+"${jvm[@]}"})
 	[ -n "$DOCK_ICON" ] && [ -f "$DOCK_ICON" ] && jvm+=("-Xdock:icon=$DOCK_ICON")
 	if [ -n "$DOCK_NAME" ]; then
 		local have=0
