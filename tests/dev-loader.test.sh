@@ -13,6 +13,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOADER="$HERE/../scripts/dev-loader.sh"
+REAL_HOME=$HOME # each test swaps HOME for a temp one
 PASSED=0
 FAILED=0
 CURRENT=""
@@ -855,6 +856,42 @@ test_perf_prunes_jfr_and_client_logs_to_newest_10() {
 	check "newer log kept (05)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000005.log" ]
 	check "newest old log kept (13)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000013.log" ]
 	check "unrelated file untouched" [ -f "$DEV_LOADER_PERF_DIR/notes.txt" ]
+}
+
+# Real Gradle, not the fake: allJvmArgs leaves out the run task's own jvmArgs,
+# so the exec'd client lost --add-exports and died (IllegalAccessError on
+# OSXFullScreenAdapter). The print task must report them, pairs intact.
+test_print_run_init_reports_the_run_tasks_own_jvm_args() {
+	# The plugins' wrappers pin Gradle 8.10, where the bug shows; Gradle 9 does
+	# include jvmArgs in allJvmArgs, so a newer gradle on PATH would hide it.
+	local gradle_bin="${DEV_LOADER_TEST_GRADLE:-}" g
+	if [ -z "$gradle_bin" ]; then
+		for g in "$REAL_HOME"/.gradle/wrapper/dists/gradle-8.10-*/*/gradle-8.10/bin/gradle; do
+			[ -x "$g" ] && gradle_bin=$g && break
+		done
+	fi
+	if [ -z "$gradle_bin" ]; then
+		printf '    (skipped: no Gradle 8.10 wrapper distribution; set DEV_LOADER_TEST_GRADLE)\n'
+		return 0
+	fi
+	local p="$T/print-run-proj" out
+	mkdir -p "$p"
+	: > "$p/settings.gradle"
+	cat > "$p/build.gradle" <<'GRADLE'
+apply plugin: 'java'
+tasks.register('run', JavaExec) {
+	classpath = files()
+	mainClass = 'net.example.Main'
+	jvmArgs '-ea'
+	jvmArgs '--add-exports', 'java.desktop/com.apple.eawt=ALL-UNNAMED'
+}
+GRADLE
+	out=$(cd "$p" && "$gradle_bin" -q --offline devLoaderPrintRun --init-script "$HERE/../scripts/perf/print-run-command-init.gradle" 2>&1)
+	check "main class reported" contains "$out" "DEVLOADER_MAIN=net.example.Main"
+	check "-ea reported" contains "$out" "DEVLOADER_JVMARG=-ea"
+	check "--add-exports flag and value reported in order" contains "$out" "DEVLOADER_JVMARG=--add-exports
+DEVLOADER_JVMARG=java.desktop/com.apple.eawt=ALL-UNNAMED"
+	check "-ea reported once" [ "$(printf '%s\n' "$out" | grep -cx 'DEVLOADER_JVMARG=-ea')" = 1 ]
 }
 
 # ---------------------------------------------------------------------- run
