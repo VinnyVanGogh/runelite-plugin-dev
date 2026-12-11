@@ -94,7 +94,8 @@ fake_gradlew() {
 		devLoaderPrintRun) # --exec's resolve step: print what `run` would start
 			[ -e "$FAKE_STATE/resolve-fail" ] && return 1
 			printf 'Some gradle chatter\nDEVLOADER_JAVA=%s\nDEVLOADER_WD=%s\nDEVLOADER_MAIN=net.example.FakeMain\n' "$FAKE_STATE/fake-java" "$PWD"
-			printf 'DEVLOADER_CP=/a/one.jar:/b/two.jar\nDEVLOADER_JVMARG=-Xmx512m\nDEVLOADER_JVMARG=--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED\n'
+			printf 'DEVLOADER_CP=%s\nDEVLOADER_JVMARG=-Xmx512m\nDEVLOADER_JVMARG=--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED\n' \
+					"$([ -e "$FAKE_STATE/cp" ] && cat "$FAKE_STATE/cp" || printf '/a/one.jar:/b/two.jar')"
 			# what the init scripts passed on the command line shows up as JVM args, like the real ones do
 			# Gradle folds -ea out of jvmArgs into enableAssertions, so it is NOT listed above
 			[ -e "$FAKE_STATE/assert-off" ] && printf 'DEVLOADER_ASSERT=false\n' || printf 'DEVLOADER_ASSERT=true\n'
@@ -820,6 +821,92 @@ test_exec_keeps_jfr_args() {
 	if grep -q 'jfr-init.gradle' "$FAKE_STATE/gradle.log"; then
 		check "jfr flags reach java" grep -q 'StartFlightRecording' "$FAKE_STATE/java.args"
 	fi
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+# Board 2026-12-11: Dev.app's exec'd client died with "Could not find or load main
+# class" though the .class file was on disk. Before exec the loader now opens the
+# class file itself and logs what it found; where the exec would fail it falls back
+# to `gradlew run` (the Gradle daemon starts the client) instead of dying silently.
+make_main_class_dir() { # make_main_class_dir <dir>: a classpath directory holding the fake main class
+	mkdir -p "$1/net/example"
+	printf 'cafebabe' > "$1/net/example/FakeMain.class"
+}
+
+test_exec_logs_readable_main_class_and_execs() {
+	two_plugins
+	make_fake_java
+	make_main_class_dir "$T/cp/classes"
+	printf '%s' "$T/cp/classes:/a/one.jar" > "$FAKE_STATE/cp"
+	local out
+	out=$(loader --plugins group-ironman --fast --no-prompt --exec </dev/null)
+	check "logged the check" contains "$out" "Exec check: 2 classpath entries (1 missing)"
+	check "says the class file is readable" contains "$out" "FakeMain.class: readable"
+	check "java started" [ -s "$FAKE_STATE/java.pid" ]
+	check "gradle run was not needed" [ "$(grep -c 'run --args' "$FAKE_STATE/gradle.log")" = 0 ]
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_exec_unreadable_main_class_falls_back_to_gradle_run() {
+	two_plugins
+	make_fake_java
+	make_main_class_dir "$T/cp/classes"
+	chmod 000 "$T/cp/classes/net/example/FakeMain.class"
+	printf '%s' "$T/cp/classes" > "$FAKE_STATE/cp"
+	local out
+	out=$(loader --plugins group-ironman --fast --no-prompt --exec </dev/null 2>&1)
+	chmod 644 "$T/cp/classes/net/example/FakeMain.class"
+	check "logged UNREADABLE with the OS error" contains "$out" "UNREADABLE"
+	check "names the class file" contains "$out" "net/example/FakeMain.class"
+	check "tells where to allow access" contains "$out" "Files and Folders"
+	check "fell back to gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "java never started by exec" [ ! -e "$FAKE_STATE/java.pid" ]
+	check "normal cleanup ran" [ ! -e "$RL/dev-loader/pid" ]
+}
+
+test_exec_unbuilt_classpath_directory_falls_back_to_gradle_run() {
+	two_plugins
+	make_fake_java
+	printf '%s' "$T/cp/never-built-classes:/a/one.jar" > "$FAKE_STATE/cp"
+	local out
+	out=$(loader --plugins group-ironman --fast --no-prompt --exec </dev/null 2>&1)
+	check "logged NOT BUILT with the directory" contains "$out" "NOT BUILT (classpath directory missing: $T/cp/never-built-classes)"
+	check "fell back to gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "java never started by exec" [ ! -e "$FAKE_STATE/java.pid" ]
+}
+
+# The same check, called directly (no fake java needed).
+test_exec_classpath_check_unit() {
+	make_main_class_dir "$T/u/classes"
+	local out rc=0
+	out=$(fn exec_classpath_check "$T/u/classes:/a/one.jar" net.example.FakeMain 2>&1) || rc=$?
+	check "readable class passes" [ "$rc" = 0 ]
+	check "readable class is named in the log line" contains "$out" "net/example/FakeMain.class: readable"
+	chmod 000 "$T/u/classes/net/example/FakeMain.class"
+	rc=0
+	out=$(fn exec_classpath_check "$T/u/classes" net.example.FakeMain 2>&1) || rc=$?
+	chmod 644 "$T/u/classes/net/example/FakeMain.class"
+	check "unreadable class file fails the check" [ "$rc" != 0 ]
+	check "unreadable class file says UNREADABLE and why" contains "$out" "UNREADABLE ("
+	rc=0
+	out=$(fn exec_classpath_check "$T/u/not-built:/a/one.jar" net.example.FakeMain 2>&1) || rc=$?
+	check "missing classpath directory fails the check" [ "$rc" != 0 ]
+	check "missing directory is named" contains "$out" "NOT BUILT (classpath directory missing: $T/u/not-built)"
+	rc=0
+	out=$(fn exec_classpath_check "/a/one.jar:/b/two.jar" net.example.FakeMain 2>&1) || rc=$?
+	check "jars only: cannot tell, so the exec goes ahead" [ "$rc" = 0 ]
+	check "jars only: says so" contains "$out" "not in a directory entry"
+	rc=0
+	out=$(fn exec_classpath_check "$T/u/classes:/missing/dir/classes" net.example.FakeMain 2>&1) || rc=$?
+	check "class found, other dir missing: still passes (a stray dir is not fatal)" [ "$rc" = 0 ]
+	check "counts the missing entry" contains "$out" "2 classpath entries (1 missing)"
+}
+
+test_exec_missing_jar_alone_does_not_block_exec() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null 2>&1
+	check "jar-only classpath still execs" [ -s "$FAKE_STATE/java.pid" ]
 	wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 

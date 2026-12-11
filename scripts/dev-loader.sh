@@ -1418,6 +1418,14 @@ progress_done() { progress_set done 100 "Starting RuneLite"; PROGRESS_ON=0; }
 # dies with the exec, so a separate process waits for the client PID (the same
 # PID as this loader) to go away, then runs --restore and the perf summary.
 start_exec_watcher() {
+	# The log is opened here, by the loader, and the watcher inherits the open file.
+	# Opening it in the forked child failed in Dev.app's first real launch
+	# ("Operation not permitted" on the append, while this process wrote it fine), and
+	# a watcher that never starts leaves the sideload folder and lock behind.
+	{ exec 3>>"${CLIENT_LOG:-/dev/null}"; } 2>/dev/null || {
+		warn "--exec: cannot append to the client log ${CLIENT_LOG:-}; the watcher's output is dropped."
+		exec 3>>/dev/null
+	}
 	nohup bash -c '
 		pid=$1 loader=$2 summary=$3 jfr=$4
 		while kill -0 "$pid" 2>/dev/null; do sleep 1; done
@@ -1425,9 +1433,48 @@ start_exec_watcher() {
 		"$loader" --restore
 		if [ -n "$jfr" ] && [ -s "$jfr" ] && [ -x "$summary" ]; then "$summary" "$jfr"; fi
 	' _ "$$" "$SCRIPT_DIR/dev-loader.sh" "$PERF_SUMMARY_SCRIPT" "${PERF_FILE:-}" \
-		>>"${CLIENT_LOG:-/dev/null}" 2>&1 </dev/null &
+		>&3 2>&1 </dev/null &
 	EXEC_WATCHER_PID=$!
 	disown "$EXEC_WATCHER_PID" 2>/dev/null || true
+	exec 3>&-
+}
+
+# exec_classpath_check <classpath> <main class>: before the loader becomes the client,
+# prove the JVM it is about to start can reach its main class, and write what it found
+# to the log (Board 2026-12-11: Dev.app's exec'd client died with "Could not find or
+# load main class" although the .class file was on disk; the cause was never seen).
+# Returns 1, with the reason in EXEC_CHECK_WHY, when the exec would fail that way:
+#   - the main class file is in a classpath directory but this process cannot open it
+#     (macOS privacy / permissions), or
+#   - it is in none of the existing directories and a classpath directory is missing
+#     (the build that makes it did not run).
+# Jars are not opened: a class that lives in one cannot be told from here.
+EXEC_CHECK_WHY=""
+exec_classpath_check() {
+	local rel="${2//.//}.class" entry found="" n=0 missing=0 first_missing="" err="" status
+	local -a entries=()
+	IFS=: read -r -a entries <<< "$1"
+	for entry in ${entries[@]+"${entries[@]}"}; do
+		n=$((n + 1))
+		if [ ! -e "$entry" ]; then
+			missing=$((missing + 1))
+			case "$entry" in *.jar) ;; *) [ -n "$first_missing" ] || first_missing=$entry ;; esac
+		elif [ -z "$found" ] && [ -f "$entry/$rel" ]; then
+			found="$entry/$rel"
+		fi
+	done
+	if [ -n "$found" ]; then
+		err=$({ head -c 4 < "$found" > /dev/null; } 2>&1) && status=readable || status="UNREADABLE (${err:-unknown error})"
+	elif [ -n "$first_missing" ]; then
+		status="NOT BUILT (classpath directory missing: $first_missing)"
+	else
+		status="not in a directory entry (jar or unknown)"
+	fi
+	say "Exec check: $n classpath entries ($missing missing); main class file ${found:-$rel}: $status"
+	case "$status" in
+	UNREADABLE* | "NOT BUILT"*) EXEC_CHECK_WHY=$status; return 1 ;;
+	esac
+	return 0
 }
 
 # exec_client <client args> <gradle run args...>: ask Gradle for the host
@@ -1476,6 +1523,13 @@ exec_client() {
 	read -r -a cargs <<< "$cargs_str"
 	[ -d "$wd" ] || wd=${P_SRC[0]}
 	cd "$wd" || { warn "--exec: cannot cd to $wd; using ./gradlew run."; return 1; }
+	if ! exec_classpath_check "$cp" "$main"; then
+		warn "--exec: this process cannot start the client: $EXEC_CHECK_WHY; using ./gradlew run (Gradle starts the client itself)."
+		case "$EXEC_CHECK_WHY" in
+		UNREADABLE*) warn "If this is macOS privacy, allow $DOCK_NAME (or the app that started it) under System Settings > Privacy & Security > Files and Folders > Documents Folder." ;;
+		esac
+		return 1
+	fi
 	notify "Starting ${DOCK_NAME:-RuneLite Dev}"
 	progress_done # just before the exec; the window closes on it
 	say "Exec: $java ${jvm[*]+${jvm[*]}} -cp <classpath> $main ${cargs[*]}"
