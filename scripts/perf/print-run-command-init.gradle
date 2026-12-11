@@ -1,0 +1,41 @@
+import org.gradle.api.tasks.JavaExec
+
+// Gradle init script used by scripts/dev-loader.sh --exec. Adds a task,
+// devLoaderPrintRun, that builds what the host plugin's `run` (JavaExec) task
+// needs and then PRINTS how it would start the client instead of starting it:
+// the java binary, working directory, main class, runtime classpath and every
+// JVM argument (system properties, -Xmx, and whatever the other init scripts
+// added: JFR, -Xdock:name). The loader then `exec`s java itself, so the client
+// JVM takes over the loader's process (and, for RuneLite Dev.app, the app's).
+//
+// Output, one value per line, prefixed so Gradle's other chatter is ignored:
+//   DEVLOADER_JAVA=<path>   DEVLOADER_WD=<dir>   DEVLOADER_MAIN=<class>
+//   DEVLOADER_CP=<classpath>   DEVLOADER_JVMARG=<one jvm argument>  (repeated)
+
+gradle.projectsEvaluated {
+	gradle.rootProject.allprojects { proj ->
+		def runTask = proj.tasks.findByName('run')
+		if (!(runTask instanceof JavaExec) || proj.tasks.findByName('devLoaderPrintRun') != null) {
+			return
+		}
+		proj.tasks.register('devLoaderPrintRun') { printTask ->
+			printTask.dependsOn(runTask.classpath)
+			printTask.doLast {
+				def javaBin = null
+				try {
+					javaBin = runTask.javaLauncher.orNull?.executablePath?.asFile?.absolutePath
+				} catch (Throwable ignored) {
+					// Older Gradle versions without JavaExec.javaLauncher.
+				}
+				if (!javaBin) {
+					javaBin = runTask.executable
+				}
+				println "DEVLOADER_JAVA=${javaBin}"
+				println "DEVLOADER_WD=${runTask.workingDir}"
+				println "DEVLOADER_MAIN=${runTask.mainClass.orNull}"
+				println "DEVLOADER_CP=${runTask.classpath.asPath}"
+				runTask.allJvmArgs.each { println "DEVLOADER_JVMARG=${it}" }
+			}
+		}
+	}
+}
