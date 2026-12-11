@@ -155,7 +155,11 @@ if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 	exit 0
 fi
 
-exec bash "$DEV_APP_REPO/scripts/dev-loader.sh" --all --fast --no-prompt --dock-name "$DEV_APP_NAME"
+# --exec: the loader ends by `exec java ...`, so this process (the app's PID, the
+# one Dock and Gemini Computer Use look at) becomes the client JVM: one window,
+# one Dock icon, named and drawn from the bundle.
+ICON="$(cd "$(dirname "$0")/../Resources" 2>/dev/null && pwd)/icon.icns"
+exec bash "$DEV_APP_REPO/scripts/dev-loader.sh" --all --fast --no-prompt --dock-name "$DEV_APP_NAME" --dock-icon "$ICON" --exec
 LAUNCHER
 } > "$EXE"
 chmod 755 "$EXE" || die "chmod failed"
@@ -163,4 +167,4 @@ bash -n "$EXE" || die "generated launcher has a syntax error"
 
 rm -rf "$APP"
 mv "$NEW" "$APP" || die "could not place $APP"
-printf 'Built %s\n  runs:  %s/scripts/dev-loader.sh --all --fast --no-prompt\n  log:   ~/.runelite/dev-loader/app.log\n' "$APP" "$REPO"
+printf 'Built %s\n  runs:  %s/scripts/dev-loader.sh --all --fast --no-prompt --exec (the app process becomes the client JVM)\n  log:   ~/.runelite/dev-loader/app.log\n' "$APP" "$REPO"
