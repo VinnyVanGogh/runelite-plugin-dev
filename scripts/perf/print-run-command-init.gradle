@@ -35,6 +35,11 @@ gradle.projectsEvaluated {
 				println "DEVLOADER_MAIN=${runTask.mainClass.orNull}"
 				println "DEVLOADER_CP=${runTask.classpath.asPath}"
 				runTask.allJvmArgs.each { println "DEVLOADER_JVMARG=${it}" }
+				// Gradle parses "-ea" out of jvmArgs into the enableAssertions flag, so it
+				// may be missing from allJvmArgs even though `run` starts with it. Report
+				// the flag; the loader turns it back into -ea (the client dies at startup
+				// without it: "Assertions are not enabled, add -ea to your VM options").
+				println "DEVLOADER_ASSERT=${runTask.enableAssertions}"
 			}
 		}
 	}

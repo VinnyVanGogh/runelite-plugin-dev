@@ -93,6 +93,8 @@ fake_gradlew() {
 			printf 'Some gradle chatter\nDEVLOADER_JAVA=%s\nDEVLOADER_WD=%s\nDEVLOADER_MAIN=net.example.FakeMain\n' "$FAKE_STATE/fake-java" "$PWD"
 			printf 'DEVLOADER_CP=/a/one.jar:/b/two.jar\nDEVLOADER_JVMARG=-Xmx512m\nDEVLOADER_JVMARG=--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED\n'
 			# what the init scripts passed on the command line shows up as JVM args, like the real ones do
+			# Gradle folds -ea out of jvmArgs into enableAssertions, so it is NOT listed above
+			[ -e "$FAKE_STATE/assert-off" ] && printf 'DEVLOADER_ASSERT=false\n' || printf 'DEVLOADER_ASSERT=true\n'
 			case "$*" in *-PdevLoaderDockName=*) printf 'DEVLOADER_JVMARG=-Xdock:name=%s\n' "${*##*-PdevLoaderDockName=}" ;; esac
 			case "$*" in *-PdevLoaderJfrFile=*) printf 'DEVLOADER_JVMARG=-XX:StartFlightRecording=filename=jfr-here\n' ;; esac
 			;;
@@ -617,6 +619,7 @@ test_exec_client_replaces_the_loader_process() {
 	check "dock init passed to the resolve step" grep -q 'dock-name-init.gradle' "$FAKE_STATE/gradle.log"
 	local a="$FAKE_STATE/java.args"
 	check "jvm arg kept" grep -qx -- '-Xmx512m' "$a"
+	check "-ea present once (client dies without it)" [ "$(grep -c -- '^-ea$' "$a")" = 1 ]
 	check "add-exports kept" grep -qx -- '--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED' "$a"
 	check "dock name present once" [ "$(grep -c -- '^-Xdock:name=RuneLite Dev$' "$a")" = 1 ]
 	check "dock icon present" grep -qx -- "-Xdock:icon=$T/icon.icns" "$a"
@@ -652,6 +655,15 @@ test_exec_falls_back_to_gradle_run_when_resolve_fails() {
 	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
 	check "normal cleanup ran" [ ! -e "$RL/dev-loader/pid" ]
 	check "sideload folder restored by the normal path" bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
+}
+
+test_exec_respects_assertions_off() {
+	two_plugins
+	make_fake_java
+	: > "$FAKE_STATE/assert-off"
+	loader --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null
+	check "no -ea when the run task has assertions off" [ "$(grep -c -- '^-ea$' "$FAKE_STATE/java.args")" = 0 ]
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
 test_exec_keeps_jfr_args() {

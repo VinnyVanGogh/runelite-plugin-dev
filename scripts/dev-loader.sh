@@ -1354,7 +1354,7 @@ start_exec_watcher() {
 # plugin's `run` command (the same init scripts, so JFR and -Xdock:name are in
 # the JVM args) and `exec java` with it. Returns only if that is not possible.
 exec_client() {
-	local cargs_str=$1 a n=0 rc=0 line out java="" wd="" main="" cp=""
+	local cargs_str=$1 a n=0 rc=0 line out java="" wd="" main="" cp="" assert=unknown
 	shift
 	local -a resolve=(-q devLoaderPrintRun --init-script "$PRINT_RUN_INIT_SCRIPT") jvm=() cargs=()
 	[ -f "$PRINT_RUN_INIT_SCRIPT" ] || { warn "--exec: $PRINT_RUN_INIT_SCRIPT is missing; using ./gradlew run."; return 1; }
@@ -1370,11 +1370,22 @@ exec_client() {
 		DEVLOADER_MAIN=*) main=${line#*=} ;;
 		DEVLOADER_CP=*) cp=${line#*=} ;;
 		DEVLOADER_JVMARG=*) jvm+=("${line#*=}") ;;
+		DEVLOADER_ASSERT=*) assert=${line#*=} ;;
 		esac
 	done <<< "$out"
 	if [ "$rc" -ne 0 ] || [ -z "$main" ] || [ "$main" = null ] || [ -z "$cp" ] || [ ! -x "$java" ]; then
 		warn "--exec: could not resolve the run command from Gradle (status $rc, main '${main}', classpath $([ -n "$cp" ] && echo set || echo empty), java '${java}'${java:+ $([ -x "$java" ] && echo executable || echo not executable)}); using ./gradlew run."
 		return 1
+	fi
+	# Gradle folds "-ea" into JavaExec.enableAssertions, so allJvmArgs can miss it.
+	# RuneLite's dev main refuses to start without it, so restore it unless the run
+	# task explicitly has assertions off or already lists an assertion flag.
+	if [ "$assert" != false ]; then
+		local have_ea=0
+		for a in ${jvm[@]+"${jvm[@]}"}; do
+			case "$a" in -ea | -enableassertions | -da | -disableassertions) have_ea=1 ;; esac
+		done
+		[ "$have_ea" = 1 ] || jvm+=("-ea")
 	fi
 	[ -n "$DOCK_ICON" ] && [ -f "$DOCK_ICON" ] && jvm+=("-Xdock:icon=$DOCK_ICON")
 	if [ -n "$DOCK_NAME" ]; then
