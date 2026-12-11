@@ -1,5 +1,6 @@
 package __PACKAGE__.scenarios;
 
+import __PACKAGE__.Tooltips;
 import java.awt.BorderLayout;
 import java.awt.GridLayout;
 import java.awt.Insets;
@@ -67,9 +68,9 @@ final class ScenarioPanel extends PluginPanel
 			target.addItem(ownerOnly());
 		}
 		target.addItem(ALL);
-		target.setToolTipText("This plugin only: a private event bus with just the plugin under test on it. "
-			+ "All plugins: the client's real bus, for cross-plugin tests.");
-		dryRun.setToolTipText("Off by default. On: outputs wired to DryRun write to the log instead of sending.");
+		target.setToolTipText(Tooltips.wrap("This plugin only: a private event bus with just the plugin under test on it. "
+			+ "All plugins: the client's real bus, for cross-plugin tests."));
+		dryRun.setToolTipText(Tooltips.wrap("Off by default. On: outputs wired to DryRun write to the log instead of sending."));
 		dryRun.addActionListener(e -> DryRun.shared().enabled(dryRun.isSelected()));
 		DryRun.shared().log(line -> SwingUtilities.invokeLater(() -> say(line)));
 		picker.addActionListener(e -> chosen());
@@ -163,7 +164,7 @@ final class ScenarioPanel extends PluginPanel
 	{
 		JButton b = new JButton(label);
 		b.setMargin(new Insets(2, 2, 2, 2));
-		b.setToolTipText(tooltip);
+		b.setToolTipText(Tooltips.wrap(tooltip));
 		b.addActionListener(e -> action.run());
 		return b;
 	}

@@ -129,6 +129,8 @@ test_app_bundle_structure() {
 	check "icon present" [ -s "$APP/Contents/Resources/icon.icns" ]
 	check "icon is an icns" [ "$(head -c 4 "$APP/Contents/Resources/icon.icns")" = icns ]
 	check "runs the loader headless" grep -q -- '--all --fast --no-prompt --dock-name' "$APP/Contents/MacOS/$exe"
+	check "becomes the client (--exec)" grep -q -- '--dock-icon "$ICON" --exec' "$APP/Contents/MacOS/$exe"
+	check "icon path comes from the bundle" grep -q 'Resources' "$APP/Contents/MacOS/$exe"
 	check "logs to app.log" grep -q 'dev-loader"' "$APP/Contents/MacOS/$exe"
 }
 

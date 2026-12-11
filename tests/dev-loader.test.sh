@@ -88,6 +88,14 @@ fake_gradlew() {
 	for a in "$@"; do
 		case "$a" in
 		jar) mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
+		devLoaderPrintRun) # --exec's resolve step: print what `run` would start
+			[ -e "$FAKE_STATE/resolve-fail" ] && return 1
+			printf 'Some gradle chatter\nDEVLOADER_JAVA=%s\nDEVLOADER_WD=%s\nDEVLOADER_MAIN=net.example.FakeMain\n' "$FAKE_STATE/fake-java" "$PWD"
+			printf 'DEVLOADER_CP=/a/one.jar:/b/two.jar\nDEVLOADER_JVMARG=-Xmx512m\nDEVLOADER_JVMARG=--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED\n'
+			# what the init scripts passed on the command line shows up as JVM args, like the real ones do
+			case "$*" in *-PdevLoaderDockName=*) printf 'DEVLOADER_JVMARG=-Xdock:name=%s\n' "${*##*-PdevLoaderDockName=}" ;; esac
+			case "$*" in *-PdevLoaderJfrFile=*) printf 'DEVLOADER_JVMARG=-XX:StartFlightRecording=filename=jfr-here\n' ;; esac
+			;;
 		run)
 			ls "$HOME/.runelite/sideloaded-plugins" > "$FAKE_STATE/sideloaded-during-run"
 			mkdir -p "$FAKE_STATE/profiles-during-run"
@@ -566,6 +574,95 @@ test_dock_name_reaches_gradle() {
 	: > "$FAKE_STATE/gradle.log"
 	loader --plugins group-ironman --fast </dev/null >/dev/null
 	check "off by default" lacks "$(cat "$FAKE_STATE/gradle.log")" "DockName"
+}
+
+# A fake java: records its PID, cwd, args and what the sideload folder held,
+# then runs $FAKE_STATE/on-run. A bash script, so exec keeps the PID.
+make_fake_java() {
+	printf '%s\n' '#!/bin/bash' \
+		'echo "$$" > "$FAKE_STATE/java.pid"' \
+		'pwd > "$FAKE_STATE/java.cwd"' \
+		'printf "%s\n" "$@" > "$FAKE_STATE/java.args"' \
+		'ls "$HOME/.runelite/sideloaded-plugins" > "$FAKE_STATE/java.sideloaded"' \
+		'[ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run"' \
+		'exit 0' > "$FAKE_STATE/fake-java"
+	chmod +x "$FAKE_STATE/fake-java"
+}
+
+fake_notify() { echo "$*" >> "$FAKE_STATE/notified"; }
+
+wait_for() { # wait_for <seconds> <command...>
+	local n=0 max=$(($1 * 10))
+	shift
+	while ! "$@" && [ "$n" -lt "$max" ]; do sleep 0.1; n=$((n + 1)); done
+	"$@"
+}
+
+test_exec_client_replaces_the_loader_process() {
+	two_plugins
+	make_fake_java
+	export -f fake_notify
+	export DEV_LOADER_NOTIFY=fake_notify
+	local pid rc=0
+	bash "$LOADER" --plugins group-ironman,combat-vitals --fast --no-prompt --exec \
+		--dock-name "RuneLite Dev" --dock-icon "$T/icon.icns" </dev/null >"$T/loader.out" 2>&1 &
+	pid=$!
+	wait "$pid" || rc=$?
+	unset DEV_LOADER_NOTIFY
+	check "client exited cleanly" [ "$rc" = 0 ]
+	check "java ran" [ -s "$FAKE_STATE/java.pid" ]
+	check "java PID is the loader's PID (exec, no child)" [ "$(cat "$FAKE_STATE/java.pid")" = "$pid" ]
+	check "gradle run was never called" [ "$(grep -c 'run --args' "$FAKE_STATE/gradle.log")" = 0 ]
+	check "gradle was asked for the run command" grep -q 'devLoaderPrintRun' "$FAKE_STATE/gradle.log"
+	check "dock init passed to the resolve step" grep -q 'dock-name-init.gradle' "$FAKE_STATE/gradle.log"
+	local a="$FAKE_STATE/java.args"
+	check "jvm arg kept" grep -qx -- '-Xmx512m' "$a"
+	check "add-exports kept" grep -qx -- '--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED' "$a"
+	check "dock name present once" [ "$(grep -c -- '^-Xdock:name=RuneLite Dev$' "$a")" = 1 ]
+	check "dock icon present" grep -qx -- "-Xdock:icon=$T/icon.icns" "$a"
+	check "classpath passed" grep -qx -- '/a/one.jar:/b/two.jar' "$a"
+	check "main class passed" grep -qx -- 'net.example.FakeMain' "$a"
+	check "client args passed" grep -qx -- '--developer-mode' "$a"
+	check "session file arg passed" grep -qx -- '--sessionfile' "$a"
+	check "plugins sideloaded when java started" grep -q 'dev-loader--' "$FAKE_STATE/java.sideloaded"
+	check "notified about the build" grep -q 'Building 2 plugins' "$FAKE_STATE/notified"
+	check "notified about the start" grep -q 'Starting RuneLite Dev' "$FAKE_STATE/notified"
+	# The EXIT trap died with the exec; the watcher must put everything back.
+	check "watcher restored the sideload folder" wait_for 15 bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
+	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_exec_without_flag_keeps_gradle_run() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman --fast --no-prompt </dev/null >/dev/null
+	check "by-hand path runs gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "no resolve step" [ "$(grep -c devLoaderPrintRun "$FAKE_STATE/gradle.log")" = 0 ]
+	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
+}
+
+test_exec_falls_back_to_gradle_run_when_resolve_fails() {
+	two_plugins
+	make_fake_java
+	: > "$FAKE_STATE/resolve-fail"
+	local out
+	out=$(loader --plugins group-ironman --fast --no-prompt --exec </dev/null)
+	check "warned" contains "$out" "could not resolve the run command"
+	check "fell back to gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
+	check "normal cleanup ran" [ ! -e "$RL/dev-loader/pid" ]
+	check "sideload folder restored by the normal path" bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
+}
+
+test_exec_keeps_jfr_args() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null
+	check "jfr init passed to the resolve step" grep -q 'jfr-init.gradle' "$FAKE_STATE/gradle.log"
+	if grep -q 'jfr-init.gradle' "$FAKE_STATE/gradle.log"; then
+		check "jfr flags reach java" grep -q 'StartFlightRecording' "$FAKE_STATE/java.args"
+	fi
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
 snapshot() { # every file under $T except the fakes' own bookkeeping, with checksums
