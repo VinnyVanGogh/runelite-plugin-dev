@@ -128,7 +128,7 @@ JAVA
 		grep 'WARN' "$WORK/preflight.log" | grep -q 'stock-styled' && grep -q 'Violation.java' "$WORK/preflight.log" \
 			&& ok "$name: preflight warns and names the file" || bad "$name: preflight did not warn on Violation.java"
 	else
-		grep -q 'stock-styled' "$WORK/preflight.log" && bad "$name: preflight warned on an allowed overlay" \
+		grep 'WARN' "$WORK/preflight.log" | grep -q 'stock-styled' && bad "$name: preflight warned on an allowed overlay" \
 			|| ok "$name: preflight stays quiet"
 	fi
 	rm -f "$MAIN/Violation.java"
