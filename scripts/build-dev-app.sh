@@ -115,6 +115,7 @@ PLIST
 plutil -lint "$NEW/Contents/Info.plist" >/dev/null || die "generated Info.plist is not valid"
 
 EXE="$NEW/Contents/MacOS/$EXE_NAME"
+RUN_SH="$NEW/Contents/Resources/run.sh"
 {
 	printf '#!/bin/bash\n'
 	printf '# Written by scripts/build-dev-app.sh. Do not edit; rebuild instead.\n'
@@ -154,20 +155,39 @@ if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 	# The loader's descendants: gradle, then the client JVM.
 	pids=$(pgrep -f 'net\.runelite\.client\.RuneLite|PluginTest --developer-mode' 2>/dev/null || true)
 	# shellcheck disable=SC2086 # one word per pid
-	activate $pids
+	activate "$pid" $pids # with the native launcher, $pid is the client's process
 	exit 0
 fi
 
-# --exec: the loader ends by `exec java ...`, so this process (the app's PID, the
-# one Dock and Gemini Computer Use look at) becomes the client JVM: one window,
-# one Dock icon, named and drawn from the bundle.
 ICON="$(cd "$(dirname "$0")/../Resources" 2>/dev/null && pwd)/icon.icns"
-exec bash "$DEV_APP_REPO/scripts/dev-loader.sh" --all --fast --no-prompt --dock-name "$DEV_APP_NAME" --dock-icon "$ICON" --exec
+LOADER=(bash "$DEV_APP_REPO/scripts/dev-loader.sh" --all --fast --no-prompt --dock-name "$DEV_APP_NAME" --dock-icon "$ICON")
+if [ -n "${DEV_APP_PRINT_EXEC:-}" ]; then
+	# Native launcher (Contents/MacOS): the loader writes the java command to
+	# this file and the launcher starts the JVM in the app's own process, so
+	# the client window belongs to the app (Gemini computer use can find it).
+	exec "${LOADER[@]}" --print-exec "$DEV_APP_PRINT_EXEC"
+fi
+# No native launcher: the loader ends by `exec java ...`, so this process
+# becomes the client JVM (macOS then sees it as "java", not as this app).
+exec "${LOADER[@]}" --exec
 LAUNCHER
-} > "$EXE"
-chmod 755 "$EXE" || die "chmod failed"
-bash -n "$EXE" || die "generated launcher has a syntax error"
+} > "$RUN_SH"
+bash -n "$RUN_SH" || die "generated run.sh has a syntax error"
+
+# The app's executable: the native launcher (scripts/dev-app/launcher.c) when
+# clang is here, else run.sh itself.
+if command -v clang >/dev/null 2>&1 &&
+	clang -O2 -Wall -o "$EXE" "$SCRIPT_DIR/dev-app/launcher.c" 2>"$WORK/clang.log"; then
+	codesign --force -s - "$NEW" >/dev/null 2>&1 || printf 'build-dev-app: warning: ad-hoc codesign failed\n' >&2
+	LAUNCHER_KIND="native launcher (JVM runs in the app's process)"
+else
+	[ -s "$WORK/clang.log" ] && cat "$WORK/clang.log" >&2
+	printf 'build-dev-app: warning: clang unavailable or failed; the client window will belong to "java", not the app\n' >&2
+	cp "$RUN_SH" "$EXE" || die "could not write $EXE"
+	LAUNCHER_KIND="bash launcher (exec java)"
+fi
+chmod 755 "$EXE" "$RUN_SH" || die "chmod failed"
 
 rm -rf "$APP"
 mv "$NEW" "$APP" || die "could not place $APP"
-printf 'Built %s\n  runs:  %s/scripts/dev-loader.sh --all --fast --no-prompt --exec (the app process becomes the client JVM)\n  log:   ~/.runelite/dev-loader/app.log\n' "$APP" "$REPO"
+printf 'Built %s\n  runs:  %s/scripts/dev-loader.sh --all --fast --no-prompt\n  via:   %s\n  log:   ~/.runelite/dev-loader/app.log\n' "$APP" "$REPO" "$LAUNCHER_KIND"

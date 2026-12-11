@@ -129,15 +129,41 @@ test_app_bundle_structure() {
 	exe=$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")
 	check "executable named in plist exists" [ -f "$APP/Contents/MacOS/$exe" ]
 	check "executable bit set" [ -x "$APP/Contents/MacOS/$exe" ]
-	check "executable starts with a shebang" [ "$(head -c 11 "$APP/Contents/MacOS/$exe")" = '#!/bin/bash' ]
-	check "executable parses" bash -n "$APP/Contents/MacOS/$exe"
+	if command -v clang >/dev/null 2>&1; then
+		# Native launcher: the JVM runs in the app's process, so the client
+		# window belongs to the app, not to "java".
+		check "executable is the native launcher" bash -c "file '$APP/Contents/MacOS/$exe' | grep -q Mach-O"
+		check "bundle is signed (ad hoc)" codesign -v "$APP"
+		check "build says native" grep -q 'native launcher' "$T/build.out"
+	else
+		check "no clang: executable is run.sh" cmp -s "$APP/Contents/MacOS/$exe" "$APP/Contents/Resources/run.sh"
+	fi
+	local run="$APP/Contents/Resources/run.sh"
+	check "run.sh starts with a shebang" [ "$(head -c 11 "$run")" = '#!/bin/bash' ]
+	check "run.sh parses" bash -n "$run"
 	check "icon file named in plist" [ "$(plutil -extract CFBundleIconFile raw "$APP/Contents/Info.plist")" = icon ]
 	check "icon present" [ -s "$APP/Contents/Resources/icon.icns" ]
 	check "icon is an icns" [ "$(head -c 4 "$APP/Contents/Resources/icon.icns")" = icns ]
-	check "runs the loader headless" grep -q -- '--all --fast --no-prompt --dock-name' "$APP/Contents/MacOS/$exe"
-	check "becomes the client (--exec)" grep -q -- '--dock-icon "$ICON" --exec' "$APP/Contents/MacOS/$exe"
-	check "icon path comes from the bundle" grep -q 'Resources' "$APP/Contents/MacOS/$exe"
-	check "logs to app.log" grep -q 'dev-loader"' "$APP/Contents/MacOS/$exe"
+	check "runs the loader headless" grep -q -- '--all --fast --no-prompt --dock-name' "$run"
+	check "native path asks for the command (--print-exec)" grep -q -- '--print-exec "$DEV_APP_PRINT_EXEC"' "$run"
+	check "bash path becomes the client (--exec)" grep -q -- '"${LOADER\[@\]}" --exec' "$run"
+	check "icon path comes from the bundle" grep -q 'Resources' "$run"
+	check "logs to app.log" grep -q 'dev-loader"' "$run"
+}
+
+test_app_native_launcher_runs_loader_and_falls_back() {
+	command -v clang >/dev/null 2>&1 || { printf '    (skipped: no clang)\n'; return 0; }
+	two_plugins
+	build_app
+	local rc=0
+	# Fake Gradle cannot resolve the run command here, so the loader falls back
+	# to `gradlew run` itself and writes no command: the launcher just exits.
+	DEV_APP_REPO="$REPO" "$APP/Contents/MacOS/runelite-dev" </dev/null >/dev/null 2>&1 || rc=$?
+	check "native launcher exited cleanly" [ "$rc" = 0 ]
+	check "loader ran under the native launcher" grep -q 'Launching the dev client' "$RL/dev-loader/app.log"
+	check "loader was given --print-exec" grep -q 'devLoaderPrintRun' "$FAKE_STATE/gradle.log"
+	check "client started once (fallback)" [ "$(grep -c 'run --args' "$FAKE_STATE/gradle.log")" = 1 ]
+	check "no command file left behind" bash -c "! ls '${TMPDIR:-/tmp}'/runelite-dev-exec.* 2>/dev/null | grep -q ."
 }
 
 test_app_rebuild_replaces_and_bad_icon_fails() {
@@ -159,7 +185,7 @@ test_app_rebuild_replaces_and_bad_icon_fails() {
 test_app_launch_logs_and_runs_loader() {
 	two_plugins
 	build_app
-	DEV_APP_REPO="$REPO" bash "$APP/Contents/MacOS/runelite-dev" </dev/null >/dev/null 2>&1
+	DEV_APP_REPO="$REPO" bash "$APP/Contents/Resources/run.sh" </dev/null >/dev/null 2>&1
 	local log="$RL/dev-loader/app.log"
 	check "app.log written" [ -s "$log" ]
 	check "app.log has the launch marker" grep -q 'RuneLite Dev.app launched' "$log"
@@ -193,7 +219,7 @@ test_app_bundle_has_a_png_icon_for_the_window() {
 test_app_second_launch_with_live_pid_starts_no_second_client() {
 	two_plugins
 	build_app
-	local exe="$APP/Contents/MacOS/runelite-dev" first n=0 rc=0
+	local exe="$APP/Contents/Resources/run.sh" first n=0 rc=0
 	# The "client" blocks until released, so the first session stays live.
 	printf '%s\n' \
 		': > "$FAKE_STATE/started"' \
@@ -224,7 +250,7 @@ test_app_stale_pid_does_not_block_launch() {
 	build_app
 	mkdir -p "$RL/dev-loader"
 	printf '99999999\n' > "$RL/dev-loader/pid"
-	DEV_APP_REPO="$REPO" bash "$APP/Contents/MacOS/runelite-dev" </dev/null >/dev/null 2>&1
+	DEV_APP_REPO="$REPO" bash "$APP/Contents/Resources/run.sh" </dev/null >/dev/null 2>&1
 	check "dead pid in the lock: client starts" [ "$(grep -c 'run --args' "$FAKE_STATE/gradle.log")" = 1 ]
 }
 

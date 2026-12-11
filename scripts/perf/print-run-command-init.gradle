@@ -60,6 +60,10 @@ gradle.projectsEvaluated {
 				// the flag; the loader turns it back into -ea (the client dies at startup
 				// without it: "Assertions are not enabled, add -ea to your VM options").
 				println "DEVLOADER_ASSERT=${runTask.enableAssertions}"
+				// (main's merged-in finding: on current Gradle allJvmArgs leaves out the task's
+				// own jvmArgs, seen on GIM: jvmArgs = [-ea, --add-exports,
+				// java.desktop/com.apple.eawt=ALL-UNNAMED], allJvmArgs = the -D defaults only.
+				// The EXPLICIT lines above carry exactly those, and the loader appends them.)
 			}
 		}
 	}
