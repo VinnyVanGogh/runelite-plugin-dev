@@ -25,6 +25,12 @@
 #                                          this process IS the client JVM (RuneLite Dev.app passes it).
 #                                          A detached watcher restores everything when the client exits.
 #                                          Falls back to `./gradlew run` with a warning if that fails.
+#   scripts/dev-loader.sh --print-exec FILE like --exec, but write the command to FILE instead of
+#                                          running it, then exit 0: NUL-separated client log, working
+#                                          dir, java, then the full argv. RuneLite Dev.app's native
+#                                          launcher reads it and starts the JVM in its own process
+#                                          (so the window belongs to the app). The watcher and lock
+#                                          follow DEV_LOADER_WATCH_PID (default: the parent process).
 #
 # --merge-all (also [m] at the unmerged-work prompt) works through every
 # plugin (or --plugins), oldest PR first. Skipped and listed, never merged:
@@ -110,6 +116,7 @@ DOCK_INIT_SCRIPT="${DEV_LOADER_DOCK_INIT:-$SCRIPT_DIR/perf/dock-name-init.gradle
 DOCK_NAME=""
 DOCK_ICON=""
 EXEC_CLIENT=0
+PRINT_EXEC=""
 PRINT_RUN_INIT_SCRIPT="${DEV_LOADER_PRINT_RUN_INIT:-$SCRIPT_DIR/perf/print-run-command-init.gradle}"
 NO_PROMPT=0
 PERF_LIVE_INTERVAL="${DEV_LOADER_PERF_LIVE_INTERVAL:-60}"
@@ -215,6 +222,12 @@ parse_args() {
 			;;
 		--dock-icon=*) DOCK_ICON=${1#*=} ;;
 		--exec) EXEC_CLIENT=1 ;;
+		--print-exec)
+			[ $# -ge 2 ] || die "--print-exec needs a file"
+			EXEC_CLIENT=1 PRINT_EXEC=$2
+			shift
+			;;
+		--print-exec=*) EXEC_CLIENT=1 PRINT_EXEC=${1#*=} ;;
 		-h | --help) usage; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
 		esac
@@ -1344,7 +1357,7 @@ start_exec_watcher() {
 		sleep 2
 		"$loader" --restore
 		if [ -n "$jfr" ] && [ -s "$jfr" ] && [ -x "$summary" ]; then "$summary" "$jfr"; fi
-	' _ "$$" "$SCRIPT_DIR/dev-loader.sh" "$PERF_SUMMARY_SCRIPT" "${PERF_FILE:-}" \
+	' _ "${1:-$$}" "$SCRIPT_DIR/dev-loader.sh" "$PERF_SUMMARY_SCRIPT" "${PERF_FILE:-}" \
 		>>"${CLIENT_LOG:-/dev/null}" 2>&1 </dev/null &
 	EXEC_WATCHER_PID=$!
 	disown "$EXEC_WATCHER_PID" 2>/dev/null || true
@@ -1396,6 +1409,22 @@ exec_client() {
 	say "Exec: $java ${jvm[*]+${jvm[*]}} -cp <classpath> $main ${cargs[*]}"
 	trap - EXIT INT TERM
 	CLEANUP_ARMED=0
+	if [ -n "$PRINT_EXEC" ]; then
+		# The caller (the app's native launcher) runs the JVM in its own process,
+		# so the watcher and the "already running" lock follow that process.
+		local watch=${DEV_LOADER_WATCH_PID:-$PPID}
+		if { printf '%s\0' "${CLIENT_LOG:-}" "$wd" "$java" ${jvm[@]+"${jvm[@]}"} -cp "$cp" "$main" "${cargs[@]}"; } > "$PRINT_EXEC"; then
+			printf '%s\n' "$watch" > "$LOCK"
+			start_exec_watcher "$watch"
+			exit 0
+		fi
+		trap on_exit EXIT
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
+		CLEANUP_ARMED=1
+		warn "--print-exec: could not write $PRINT_EXEC; using ./gradlew run."
+		return 1
+	fi
 	start_exec_watcher
 	shopt -s execfail
 	if [ -n "$CLIENT_LOG" ]; then

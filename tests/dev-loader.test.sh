@@ -636,6 +636,35 @@ test_exec_client_replaces_the_loader_process() {
 	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
+test_print_exec_writes_the_command_and_starts_no_java() {
+	two_plugins
+	make_fake_java
+	local out="$T/exec.cmd" holder rc=0
+	# Stands in for the app's native launcher: the process that will run the JVM.
+	sleep 300 &
+	holder=$!
+	DEV_LOADER_WATCH_PID=$holder bash "$LOADER" --plugins group-ironman,combat-vitals --fast --no-prompt \
+		--print-exec "$out" --dock-name "RuneLite Dev" </dev/null >"$T/loader.out" 2>&1 || rc=$?
+	check "loader exited 0" [ "$rc" = 0 ]
+	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
+	check "gradle run was never called" [ "$(grep -c 'run --args' "$FAKE_STATE/gradle.log")" = 0 ]
+	check "command file written" [ -s "$out" ]
+	local a="$T/exec.args"
+	tr '\0' '\n' < "$out" > "$a"
+	check "entry 1 is the client log" [ "$(sed -n 1p "$a")" = "$(ls "$DEV_LOADER_PERF_DIR"/client-*.log 2>/dev/null | tail -1)" ]
+	check "entry 3 is java" [ "$(sed -n 3p "$a")" = "$FAKE_STATE/fake-java" ]
+	check "-ea exactly once" [ "$(grep -cx -- '-ea' "$a")" = 1 ]
+	check "add-exports kept" grep -qx -- '--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED' "$a"
+	check "main class passed" grep -qx -- 'net.example.FakeMain' "$a"
+	check "client args passed" grep -qx -- '--developer-mode' "$a"
+	check "plugins still sideloaded" bash -c "ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
+	check "lock names the launcher, not the loader" [ "$(cat "$RL/dev-loader/pid")" = "$holder" ]
+	kill "$holder" 2>/dev/null
+	wait "$holder" 2>/dev/null
+	check "watcher restored after the launcher exited" wait_for 15 bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
+	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
 test_exec_without_flag_keeps_gradle_run() {
 	two_plugins
 	make_fake_java
