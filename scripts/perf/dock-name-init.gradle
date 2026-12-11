@@ -1,0 +1,19 @@
+import org.gradle.api.tasks.JavaExec
+
+// Gradle init script used by scripts/dev-loader.sh --dock-name. Gives the
+// host plugin's `run` (JavaExec) JVM the Dock / app-switcher name
+// "-Xdock:name=<name>" without editing any plugin's build.gradle.
+//
+//   -PdevLoaderDockName=<name>
+
+gradle.projectsEvaluated {
+	def startProps = gradle.startParameter.projectProperties
+	gradle.rootProject.allprojects { proj ->
+		proj.tasks.withType(JavaExec).matching { it.name == 'run' }.configureEach { JavaExec runTask ->
+			def dockName = startProps['devLoaderDockName'] ?: proj.findProperty('devLoaderDockName')
+			if (dockName) {
+				runTask.jvmArgs("-Xdock:name=${dockName}".toString())
+			}
+		}
+	}
+}
