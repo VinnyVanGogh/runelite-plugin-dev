@@ -37,6 +37,7 @@ printf 'Forbidden language features\n'
 # failing the reflection check, which trained you to ignore the output — the
 # worst possible outcome for a checker.
 strip_comments() { grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|\*|/\*)'; }
+strip_comments_noprefix() { grep -vE '^[0-9]+:[[:space:]]*(//|\*|/\*)'; }
 hits() { grep -rn --include='*.java' -E "$1" "$SRC" 2>/dev/null | strip_comments; }
 gradle_hits() { grep -nE "$1" build.gradle 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//'; }
 
@@ -155,6 +156,26 @@ if out=$(LC_ALL=C hits '[^[:print:][:space:]]' | grep -v 'glyph-ok'); [ -n "$out
 	printf '%s\n' "$out" | sed 's/^/         /'
 else
 	pass "no non-ASCII characters in shipped sources"
+fi
+
+# Hard rule (Board 2026-12-10): no stock-styled overlays. A class using
+# PanelComponent/TitleComponent/LineComponent must also use the plugin's own
+# OverlayStyle/OverlayTheme (GIM's OverlayStyle.frame is the accepted pattern),
+# and plain white OverlayUtil text is out. OverlayRulesTest is the gate; this is
+# the early warning.
+stock_out=""
+while IFS= read -r f; do
+	[ -n "$f" ] || continue
+	grep -vE '^[[:space:]]*(//|\*|/\*)' "$f" | grep -qE '\b\w*(OverlayStyle|OverlayTheme)\b' && continue
+	stock_out="$stock_out$(grep -nE '\b(PanelComponent|TitleComponent|LineComponent)\b' "$f" | strip_comments_noprefix | sed "s|^|$f:|")"$'\n'
+done < <(grep -rlE --include='*.java' '\b(PanelComponent|TitleComponent|LineComponent)\b' "$SRC" 2>/dev/null)
+white_out=$(hits 'OverlayUtil\.renderTextLocation\(.*Color\.WHITE')
+if [ -n "${stock_out//[$'\n']/}" ] || [ -n "$white_out" ]; then
+	warn "stock-styled overlay — hard rule: every overlay uses the plugin's own OverlayStyle/OverlayTheme (OverlayRulesTest fails the build)"
+	[ -n "${stock_out//[$'\n']/}" ] && printf '%s' "$stock_out" | sed '/^$/d; s/^/         /'
+	[ -n "$white_out" ] && printf '%s\n' "$white_out" | sed 's/^/         /'
+else
+	pass "no stock-styled overlays"
 fi
 
 if out=$(hits 'log\.info'); [ -n "$out" ]; then

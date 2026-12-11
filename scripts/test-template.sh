@@ -105,6 +105,40 @@ violate "java.io.File" '	java.io.File dir() { return new java.io.File("x"); }'
 violate "getResource(" '	java.net.URL icon() { return getClass().getResource("/icon.png"); }'
 violate "RUNELITE_DIR" '	Object dir() { return net.runelite.client.RuneLite.RUNELITE_DIR; }'
 
+# Stock-styled overlays (Board 2026-12-10): OverlayRulesTest fails the build,
+# preflight warns (a WARN, so it still exits 0) and names the file.
+violate_overlay() {
+	local name="$1" body="$2" expect_build="$3"
+	cat >"$MAIN/Violation.java" <<JAVA
+package com.templatetest.templatecheck;
+
+class Violation
+{
+$body
+}
+JAVA
+	if gradle_build; then
+		[ "$expect_build" = "pass" ] && ok "$name: build stays green" || bad "$name: build stayed green"
+	else
+		if [ "$expect_build" = "fail" ] && grep -q 'OverlayRulesTest' "$WORK/build.log"; then ok "$name: build fails in OverlayRulesTest"
+		else bad "$name: unexpected build result"; tail -30 "$WORK/build.log"; fi
+	fi
+	(cd "$PLUGIN" && scripts/preflight.sh) >"$WORK/preflight.log" 2>&1 || true
+	if [ "$expect_build" = "fail" ]; then
+		grep 'WARN' "$WORK/preflight.log" | grep -q 'stock-styled' && grep -q 'Violation.java' "$WORK/preflight.log" \
+			&& ok "$name: preflight warns and names the file" || bad "$name: preflight did not warn on Violation.java"
+	else
+		grep -q 'stock-styled' "$WORK/preflight.log" && bad "$name: preflight warned on an allowed overlay" \
+			|| ok "$name: preflight stays quiet"
+	fi
+	rm -f "$MAIN/Violation.java"
+}
+
+violate_overlay "stock PanelComponent" '	net.runelite.client.ui.overlay.components.PanelComponent panel = new net.runelite.client.ui.overlay.components.PanelComponent();' fail
+violate_overlay "white renderTextLocation" '	void draw(java.awt.Graphics2D g, net.runelite.api.Point p) { net.runelite.client.ui.overlay.OverlayUtil.renderTextLocation(g, p, "x", java.awt.Color.WHITE); }' fail
+violate_overlay "PanelComponent framed by OverlayTheme" '	net.runelite.client.ui.overlay.components.PanelComponent panel = new net.runelite.client.ui.overlay.components.PanelComponent();
+	void frame(java.awt.Graphics2D g) { OverlayTheme.panel(g, 10, 10); }' pass
+
 printf '\n'
 if [ "$FAILURES" -gt 0 ]; then printf '%d failed\n' "$FAILURES"; exit 1; fi
 printf 'template test passed\n'

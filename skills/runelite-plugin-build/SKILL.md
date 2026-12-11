@@ -66,6 +66,16 @@ thing as a rule; this is why.
 Replace the snapshot wholesale, never mutate it. A reader on another thread
 then sees one consistent moment rather than a mix of two.
 
+### Overlays use our style, never the stock look (hard rule)
+
+Every overlay draws through the plugin's own style: `OverlayTheme` from the
+`overlay` module, or an `OverlayStyle` like GIM's (`OverlayStyle.frame` wraps a
+stock component in our ground, edge and shadowed text, and is an accepted
+pattern). A bare `PanelComponent`, `TitleComponent` or `LineComponent`, or
+`OverlayUtil.renderTextLocation(..., Color.WHITE)`, is the stock RuneLite look
+and is not allowed (Board 2026-12-10). `OverlayRulesTest` fails the build and
+`scripts/preflight.sh` warns. Do not argue it down to "just a small overlay".
+
 ### Separate the arithmetic from the client
 
 **You cannot verify in-game behaviour yourself.** That constraint should drive
