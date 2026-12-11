@@ -9,7 +9,8 @@
 	@ConfigItem(
 		keyName = "reportBug",
 		name = "Report a bug",
-		description = "Opens a form, copies a ready bug report and opens our Discord #bug-reports. Nothing is sent by the plugin",
+		description = "Opens a form, copies a ready bug report and opens<br>"
+			+ "our Discord #bug-reports. Nothing is sent by the plugin",
 		section = supportSection,
 		position = 0
 	)
