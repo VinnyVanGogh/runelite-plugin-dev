@@ -20,7 +20,8 @@ class __CLASS_PREFIX__Panel extends PluginPanel
 		setLayout(new BorderLayout());
 		setBorder(new EmptyBorder(8, 8, 8, 8));
 
-		JLabel title = new JLabel("__DISPLAY_NAME__");
+		// Panel text uses ReadableLabel / IconButton / ShortLabel: UiRulesTest fails a clipped label.
+		JLabel title = new __CLASS_PREFIX__ReadableLabel("__DISPLAY_NAME__");
 		title.setFont(FontManager.getRunescapeBoldFont());
 		title.setForeground(Color.WHITE);
 		add(title, BorderLayout.NORTH);

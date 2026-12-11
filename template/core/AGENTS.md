@@ -21,6 +21,10 @@
 - Keep the computations in Overlays, which are run each frame, to a minimum.
 - **Performance budgets are part of done** (`docs/PERFORMANCE.md`): client thread under 1 ms average / 5 ms maximum per tick, overlay under 0.5 ms at p95, event-thread stall under 100 ms. Wrap every GameTick handler, event subscriber, overlay `render`, panel rebuild and lookup queue in `PerfProbe`, add a `*PerfTest` (extends `PerfHarness`) for each heavy path, and check `./gradlew runLowEnd` / `perfReport` before calling a change done. Monitoring code lives in `src/test` only: `java.lang.management` in `src/main` fails `HubRulesTest`.
 
+## Panel UI
+
+- Panel text uses `ReadableLabel` / `IconButton` / `ShortLabel` (`--with panel`); `UiRulesTest` must pass. The full text is always readable (wrap, never clip, never end in "..."), and every short label (3 characters or fewer) and every icon has hover text. Add each new panel to `PanelUiRulesTest`.
+
 ## API Usage
 
 - Use `net.runelite.api.gameval` package constants — `ItemID`, `InterfaceID`, `ObjectID`, etc. Never hardcode magic numbers when gameval constants can be used instead.

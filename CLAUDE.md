@@ -57,6 +57,12 @@ have `PerfProbe` calls and a `*PerfTest`, and `./gradlew runLowEnd` /
 nothing that samples threads ships in a Hub build. Retrofit an older plugin
 with `scripts/add-perf.sh <plugin-dir>`.
 
+## Panel UI: ALWAYS ON (Board 2026-12-10)
+
+Panel text uses `ReadableLabel` / `IconButton` / `ShortLabel` (the `panel`
+module); `UiRulesTest` must pass. You can always read the full text, and every
+short label or icon has hover text.
+
 ## Every lesson goes back into the template: ALWAYS ON (Board 2026-11-15)
 
 Applies to every run in the RuneLite organization, in this repo or any plugin

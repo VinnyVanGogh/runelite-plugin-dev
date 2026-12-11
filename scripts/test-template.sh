@@ -39,6 +39,13 @@ for f in tools/tokens.py tools/hub_ready.py SETUP.md SCENARIOS.md src/test/java/
 	src/main/java/com/templatetest/templatecheck/TemplateCheckPanel.java \
 	src/main/java/com/templatetest/templatecheck/TemplateCheckSidebarButton.java \
 	src/test/java/com/templatetest/templatecheck/TemplateCheckSidebarButtonTest.java \
+	src/test/java/com/templatetest/templatecheck/UiAudit.java \
+	src/test/java/com/templatetest/templatecheck/UiRulesTest.java \
+	src/main/java/com/templatetest/templatecheck/TemplateCheckReadableLabel.java \
+	src/main/java/com/templatetest/templatecheck/TemplateCheckIconButton.java \
+	src/main/java/com/templatetest/templatecheck/TemplateCheckShortLabel.java \
+	src/test/java/com/templatetest/templatecheck/TemplateCheckReadableKitTest.java \
+	src/test/java/com/templatetest/templatecheck/TemplateCheckPanelUiRulesTest.java \
 	gradle/perf.gradle docs/PERFORMANCE.md src/main/java/com/templatetest/templatecheck/PerfProbe.java \
 	src/test/java/com/templatetest/templatecheck/PerfKitTest.java; do
 	[ -e "$PLUGIN/$f" ] && ok "scaffold ships $f" || bad "scaffold is missing $f"
