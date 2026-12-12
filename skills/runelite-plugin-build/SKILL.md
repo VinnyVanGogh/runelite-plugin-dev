@@ -68,6 +68,19 @@ thing as a rule; this is why.
 Replace the snapshot wholesale, never mutate it. A reader on another thread
 then sees one consistent moment rather than a mix of two.
 
+### Overlays use our style, never the stock look (hard rule)
+
+Every overlay draws through the plugin's own style: `OverlayTheme` from the
+`overlay` module, or an `OverlayStyle` like GIM's (`OverlayStyle.frame` wraps a
+stock component in our ground, edge and shadowed text, and is an accepted
+pattern). A bare `OverlayPanel`, `PanelComponent`, `TitleComponent` or
+`LineComponent`, or white `renderTextLocation` text (`Color.WHITE`, a static
+`WHITE`, `new Color(255, 255, 255)`, or a variable set to one), is the stock
+RuneLite look and is not allowed (Board 2026-12-10). A class must call
+`OverlayStyle.x` / `OverlayTheme.x`, not just import or name it. `OverlayRulesTest`
+fails the build and is the real gate; `scripts/preflight.sh` warns early. Do not
+argue it down to "just a small overlay".
+
 ### Separate the arithmetic from the client
 
 **You cannot verify in-game behaviour yourself.** That constraint should drive
