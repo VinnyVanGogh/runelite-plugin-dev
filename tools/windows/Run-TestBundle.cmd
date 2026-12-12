@@ -209,7 +209,7 @@ try {
     } else {
         # Started directly (not through RuneLite.exe) so --developer-mode takes effect.
         $classPath = (Join-Path $client.Dir '*')
-        $javaArgs = @('-Xmx768m', '-Xss2m', '-cp', "`"$classPath`"", 'net.runelite.client.RuneLite', '--developer-mode')
+        $javaArgs = @('-ea', '-Xmx768m', '-Xss2m', '-cp', "`"$classPath`"", 'net.runelite.client.RuneLite', '--developer-mode')
         Start-Process -FilePath $java -ArgumentList $javaArgs
     }
     exit 0

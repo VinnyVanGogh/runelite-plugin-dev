@@ -162,6 +162,7 @@ t_launcher_template_check() {
 	check "release url" contains "$cmd" "https://github.com/VinnyVanGogh/runelite-plugin-dev/releases/download/"
 	check "sideload dir" contains "$cmd" "sideloaded-plugins"
 	check "developer mode" contains "$cmd" "--developer-mode"
+	check "assertions on" contains "$cmd" "'-ea'"
 	# the client is started directly: RuneLite.exe ignores --developer-mode
 	check "client main class" contains "$cmd" "net.runelite.client.RuneLite"
 	check "client jars dir" contains "$cmd" "repository2"
