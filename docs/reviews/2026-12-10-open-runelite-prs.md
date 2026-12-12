@@ -2,7 +2,7 @@
 
 - **Task:** `RUNELITE-793` (`task-adf6b68c`)
 - **Reviewer:** Gemini 4 Neon (advisory review only — no code changes, no merges; Claude verifies before merging)
-- **Date:** 2026-12-10 (PST) / 2026-12-11 (UTC)
+- **Date:** 2026-12-10 (PST) / 2026-12-11 (UTC); revised 2026-12-11 PST per Board spot-check (corrected CV #80 mergeable state to `MERGEABLE`/`CLEAN` and noted `rpd #27` line refs are against reviewed head `cab699f`)
 - **Scope & Verification Limits:** Read-only review of live GitHub PR metadata/diffs (`gh_read`, `pr_list`), sibling repo trees at PR head and `origin/main` (`git_read_repo`), and originating StayPoint tasks (`staypoint_task_get`). Local `./gradlew test` could not be executed in this run (shell execution was denied by the pre-tool hook in this worktree); test results cited for `bank-views-plugin#22` come from direct static inspection of the failing test line plus recorded runs on `task-acc00355`.
 
 ---
@@ -11,17 +11,18 @@
 
 | PR | Repo & Branch | Head SHA | Draft | Mergeable State | Overlay Hard Rule | Verdict | Key Reason |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **#27** | `VinnyVanGogh/runelite-plugin-dev` (`staypoint/task-f689bd97`) | `cab699f9d93d` | No | `CLEAN` (`mergeable: true`) | PASS (docs-only) | **SEND BACK** | Missed `plugin-dev-kit` → `devkit` namespace rename at `docs/plugin-dev-kit.md:265`, stale Hub/non-dev-mode statements (`:55, :203, :317, :320, :340, :362`), broken §7.2 numbering (`:452-460`), stale PR body, and unresolved repo/slug split vs PR #29. |
+| **#27** | `VinnyVanGogh/runelite-plugin-dev` (`staypoint/task-f689bd97`) | `cab699f9d93d` | No | `CLEAN` (`mergeable: true`) | PASS (docs-only) | **SEND BACK** | At reviewed head `cab699f`: missed `plugin-dev-kit` → `devkit` namespace rename at `docs/plugin-dev-kit.md:265`, stale Hub/non-dev-mode statements (`:55, :203, :317, :320, :340, :362`), broken §7.2 numbering (`:452-460`), stale PR body, and unresolved repo/slug split vs PR #29. |
 | **#22** | `VinnyVanGogh/runelite-plugin-dev` (`staypoint/task-631c6ef3`) | `efec592d56e5` | Yes | `DRAFT` (`mergeable: true`) | PASS (no Java) | **CLOSE** | Incomplete 2026-12-01 draft: 47/49 round-2 PNGs were never exported, `RUNELITE-628` is in `error`, `RUNELITE-609..617` are already `done`, and commit `01aa3657` adds 26 undocumented round-1 PNGs (~20.6 MB binary bloat) to git history. |
 | **#22** | `VinnyVanGogh/bank-views-plugin` (`staypoint/task-d71490ad`) | `9cce93e4fbf1` | No | Clean vs `origin/main` (`650eca62db5f`), **CI RED** | PASS (Swing panel only) | **SEND BACK** | `BankViewsPanelTest.java:168-169` calls `SwingUtilities.convertPoint(c.getParent(), ...)` before the `c.getParent() == null` guard, crashing on iteration 0 (`panel`) — CI fails (1/284) and the 225 px overflow check has never actually executed. Plus `ViewPreview.Row.label()` edge cases (`:38-45`). |
-| **#80** | `VinnyVanGogh/combat-vitals-plugin` (`staypoint/task-7f3a6b4f`) | `7cf75a579461` | Yes | **CONFLICTING / STALE** vs `origin/main` (`88eb2684f938`) | PASS (no overlay code) | **CLOSE** | Stale Nov 26 draft conflicting on `BRIEF.md`; `RunecraftPouches` duplicates & contradicts `EssencePouch` already on `main`; `RunecraftLaps` has a 2× rate-inflation bug after breaks/untimed laps; `ChargeReminder` was written without reading `pneck-reminder`; all 3 classes are dead/unwired near the 190k/200k token cap. |
+| **#80** | `VinnyVanGogh/combat-vitals-plugin` (`staypoint/task-7f3a6b4f`) | `7cf75a579461` | Yes | `DRAFT` (`MERGEABLE` / `CLEAN`; stale Nov 26 branch) | PASS (no overlay code) | **CLOSE** | Stale Nov 26 draft (git-mergeable, but heavily diverged from `main`); `RunecraftPouches` duplicates & contradicts `EssencePouch` already on `main`; `RunecraftLaps` has a 2× rate-inflation bug after breaks/untimed laps; `ChargeReminder` was written without reading `pneck-reminder`; all 3 classes are dead/unwired near the 190k/200k token cap. |
 
 ---
 
 ## 1. `VinnyVanGogh/runelite-plugin-dev#27` — Plugin Dev Kit Design Docs (`RUNELITE-483`)
 
 - **URL:** `https://github.com/VinnyVanGogh/runelite-plugin-dev/pull/27`
-- **Branch:** `staypoint/task-f689bd97` → `main` (`base: 74ea1ae194f4`, `head: cab699f9d93d`, 4 commits, 1 file changed: `docs/plugin-dev-kit.md`, `+502/-0`)
+- **Branch:** `staypoint/task-f689bd97` → `main` (`base: 74ea1ae194f4`, `reviewed head: cab699f9d93d`, 4 commits, 1 file changed: `docs/plugin-dev-kit.md`, `+502/-0`)
+- **Note on line refs:** All `docs/plugin-dev-kit.md` line references in this section are against reviewed head **`cab699f`** (`cab699f9d93d`). PR #27 has since been updated on GitHub (to `20805ecee613`).
 - **Originating task:** `RUNELITE-483` (`task-f689bd97`)
 - **Mergeable state:** `mergeable: true`, `rebaseable: true`, `mergeable_state: "clean"`. CI checks: `Sourcery review` skipped, no failing checks.
 
@@ -34,7 +35,7 @@
 - **Scope drift vs `RUNELITE-757` / PR #29:** Task comment #43584 notes this design was re-homed under Dev Kit parent `RUNELITE-757` (`3a` = `RUNELITE-758`, `3b` = `RUNELITE-759`). Open PR #29 (`RUNELITE-758`) already implements the Dev Kit host directly inside `runelite-plugin-dev/devkit/` with `internalName = "runelite-devkit"` and display name `"Dev Kit"`, while `docs/plugin-dev-kit.md` still designs a separate repo (`~/Documents/dev/runelite_plugins/10-plugins-owned/plugin-dev-kit-plugin`) with `internalName = "plugin-dev-kit"` and `@ConfigGroup("plugin-dev-kit")`, deferring reconciliation to T1.
 - **Unapproved agent additions (§8.4, `:478`):** Four additions still await explicit Board sign-off: `backgroundRecording` off switch, 15 min background segment roll, 8 MB uncompressed cap per recording, and gzip NDJSON over SQLite.
 
-### Bugs & Findings (`file:line`)
+### Bugs & Findings (`file:line` against head `cab699f`)
 1. **[Medium — Missed Board review fix] `docs/plugin-dev-kit.md:265`:** The Captured Event Streams table row **Plugin & overlay logs** still reads `PluginMessage (plugin-dev-kit / log, dry-run-skipped, probe-response)` instead of `devkit`. Every other section (§0, §1.2, §2.3, §4.3, §7.1) was updated to `devkit`.
 2. **[Medium — Stale Hub/non-dev-mode leftovers]:**
    - `docs/plugin-dev-kit.md:55` (§1.3): *"Used to gate synthetic EventBus injection in standard clients."* — stale; with `developerPlugin = true`, the plugin never loads in standard clients.
@@ -143,9 +144,9 @@ Fix `BankViewsPanelTest.java:168-172` (check `c.getParent() == null || c.getWidt
 - **URL:** `https://github.com/VinnyVanGogh/combat-vitals-plugin/pull/80`
 - **Branch:** `staypoint/task-7f3a6b4f` → `main` (`head: 7cf75a579461`, open **DRAFT** since `2026-11-26`)
 - **Originating task:** `RUNELITE-467` (`task-7f3a6b4f`)
-- **Mergeable state:** **CONFLICTING / STALE** against `origin/main` (`88eb2684f938`).
-  - Verified directly via `git_read_repo`: `origin/main` added `### Replace-more bundle, compliance verdicts (RUNELITE-363)` at `BRIEF.md:912-942` immediately before `## Reporting`, colliding with PR #80's `## Runecrafting suite and Kourend Library: compliance verdicts (RUNELITE-467)` at `BRIEF.md:890-924`.
-  - `origin/main` has diverged heavily since 2026-11-26 (174 classes in `src/main` vs 149 on PR #80's branch; PR #95 refactored 101 files and moved tables to TSV resources to hold `main` at **188,013 tokens** against the 190k/200k Hub cap).
+- **Mergeable state:** **`MERGEABLE` / `CLEAN` (draft)** per GitHub (`gh` re-verified 2026-12-11; originally flagged as conflicting by visual inspection of `BRIEF.md`, now confirmed clean).
+  - Re-verified via `git_read_repo` against `origin/main` (`7c2beb6c0762`): `origin/main` inserted `### Replace-more bundle, compliance verdicts (RUNELITE-363)` at `BRIEF.md:912-942` *before* the `---` divider preceding `## Reporting`, whereas PR #80 inserted `## Runecrafting suite and Kourend Library: compliance verdicts (RUNELITE-467)` at `BRIEF.md:890-924` *after* that `---` divider, so git merges `BRIEF.md` cleanly.
+  - `origin/main` has still diverged heavily since 2026-11-26 (174 classes in `src/main` vs 149 on PR #80's branch; PR #95 refactored 101 files and moved tables to TSV resources to hold `main` at **188,013 tokens** against the 190k/200k Hub cap).
   - The daemon Ship Review suite on `task-7f3a6b4f` timed out after 3 hours waiting on the suite lock and never completed.
 
 ### Does it do what its PR / task says?
@@ -183,4 +184,4 @@ Fix `BankViewsPanelTest.java:168-172` (check `c.getParent() == null || c.getWidt
 - **PASS / N/A.** Adds zero overlay code.
 
 ### Verdict: **`CLOSE`**
-Stale, conflicting Nov 26 draft whose 3 classes are unwired, partly buggy (`RunecraftLaps` 2× rate bug), partly wrong/redundant (`RunecraftPouches` vs `EssencePouch` on `main`), or unverified (`ChargeReminder`), while `combat-vitals-plugin` `main` sits at ~188k/200k tokens. Close PR #80 unmerged; salvage only the `BRIEF.md` compliance table into a fresh Phase 0 compliance check (fetching actual Hub pages/licences and measuring token budget) on current `main` for the follow-up tasks (`RUNELITE-559` / `RUNELITE-560`).
+Stale Nov 26 draft (git-mergeable, but heavily diverged from current `main`) whose 3 classes are unwired, partly buggy (`RunecraftLaps` 2× rate bug), partly wrong/redundant (`RunecraftPouches` vs `EssencePouch` on `main`), or unverified (`ChargeReminder`), while `combat-vitals-plugin` `main` sits at ~188k/200k tokens. Close PR #80 unmerged; salvage only the `BRIEF.md` compliance table into a fresh Phase 0 compliance check (fetching actual Hub pages/licences and measuring token budget) on current `main` for the follow-up tasks (`RUNELITE-559` / `RUNELITE-560`).
