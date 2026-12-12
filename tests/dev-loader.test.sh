@@ -84,7 +84,7 @@ staypoint() { printf '\nTask %s: Fake task title\nmore detail\n' "$3"; }
 # sideload folder and profiles while the "client" is up, then runs
 # $FAKE_STATE/on-run if it exists (to simulate edits or a crash).
 fake_gradlew() {
-	local a
+	local a p
 	printf '%s %s\n' "$PWD" "$*" >> "$FAKE_STATE/gradle.log"
 	for a in "$@"; do
 		case "$a" in
@@ -94,7 +94,7 @@ fake_gradlew() {
 			printf 'Some gradle chatter\nDEVLOADER_JAVA=%s\nDEVLOADER_WD=%s\nDEVLOADER_MAIN=net.example.FakeMain\n' "$FAKE_STATE/fake-java" "$PWD"
 			printf 'DEVLOADER_CP=/a/one.jar:/b/two.jar\nDEVLOADER_JVMARG=-Xmx512m\nDEVLOADER_JVMARG=--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED\n'
 			# what the init scripts passed on the command line shows up as JVM args, like the real ones do
-			case "$*" in *-PdevLoaderDockName=*) printf 'DEVLOADER_JVMARG=-Xdock:name=%s\n' "${*##*-PdevLoaderDockName=}" ;; esac
+			for p in "$@"; do case "$p" in -PdevLoaderDockName=*) printf 'DEVLOADER_JVMARG=-Xdock:name=%s\n' "${p#-PdevLoaderDockName=}" ;; esac; done # per-arg: bash 3.2 applies ${*##..} to each param
 			case "$*" in *-PdevLoaderJfrFile=*) printf 'DEVLOADER_JVMARG=-XX:StartFlightRecording=filename=jfr-here\n' ;; esac
 			;;
 		run)
@@ -605,6 +605,7 @@ test_exec_client_replaces_the_loader_process() {
 	export -f fake_notify
 	export DEV_LOADER_NOTIFY=fake_notify
 	local pid rc=0
+	: > "$T/icon.icns" # the loader only adds -Xdock:icon when the file exists
 	bash "$LOADER" --plugins group-ironman,combat-vitals --fast --no-prompt --exec \
 		--dock-name "RuneLite Dev" --dock-icon "$T/icon.icns" </dev/null >"$T/loader.out" 2>&1 &
 	pid=$!
