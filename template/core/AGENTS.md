@@ -21,6 +21,12 @@
 - Keep the computations in Overlays, which are run each frame, to a minimum.
 - **Performance budgets are part of done** (`docs/PERFORMANCE.md`): client thread under 1 ms average / 5 ms maximum per tick, overlay under 0.5 ms at p95, event-thread stall under 100 ms. Wrap every GameTick handler, event subscriber, overlay `render`, panel rebuild and lookup queue in `PerfProbe`, add a `*PerfTest` (extends `PerfHarness`) for each heavy path, and check `./gradlew runLowEnd` / `perfReport` before calling a change done. Monitoring code lives in `src/test` only: `java.lang.management` in `src/main` fails `HubRulesTest`.
 
+## Overlays: no stock look (hard rule, Board 2026-12-10)
+
+- **Every overlay uses the plugin's own overlay style** (`OverlayTheme` from `--with overlay`, or GIM's `OverlayStyle`). Never ship RuneLite's stock look: no bare `OverlayPanel` / `PanelComponent` / `TitleComponent` / `LineComponent`, and no plain white `renderTextLocation` text (`Color.WHITE`, a static-imported `WHITE`, `new Color(255, 255, 255)`, or a variable set to one of those).
+- Framing the stock components with the plugin's style (GIM `OverlayStyle.frame`) is the accepted pattern. A class that uses a stock component (`OverlayPanel` included) must also call `OverlayStyle.x` or `OverlayTheme.x`; an import or a name in a string or comment does not count.
+- `OverlayRulesTest` fails the build on a violation and is the real gate; `scripts/preflight.sh` warns on the same early. White passed through a helper method is not caught by either: review it by eye. Why: the Board: "None of it should be the stock panel component; it should all be using our overlays."
+
 ## API Usage
 
 - Use `net.runelite.api.gameval` package constants — `ItemID`, `InterfaceID`, `ObjectID`, etc. Never hardcode magic numbers when gameval constants can be used instead.

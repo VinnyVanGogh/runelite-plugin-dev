@@ -37,6 +37,7 @@ printf 'Forbidden language features\n'
 # failing the reflection check, which trained you to ignore the output — the
 # worst possible outcome for a checker.
 strip_comments() { grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|\*|/\*)'; }
+strip_comments_noprefix() { grep -vE '^[0-9]+:[[:space:]]*(//|\*|/\*)'; }
 hits() { grep -rn --include='*.java' -E "$1" "$SRC" 2>/dev/null | strip_comments; }
 gradle_hits() { grep -nE "$1" build.gradle 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//'; }
 
@@ -155,6 +156,48 @@ if out=$(LC_ALL=C hits '[^[:print:][:space:]]' | grep -v 'glyph-ok'); [ -n "$out
 	printf '%s\n' "$out" | sed 's/^/         /'
 else
 	pass "no non-ASCII characters in shipped sources"
+fi
+
+# Hard rule (Board 2026-12-10): no stock-styled overlays. A class using
+# OverlayPanel/PanelComponent/TitleComponent/LineComponent must also call the
+# plugin's own OverlayStyle/OverlayTheme (GIM's OverlayStyle.frame is the
+# accepted pattern), and white renderTextLocation text is out. The perl below
+# strips comments and strings, then matches across lines, the way
+# OverlayRulesTest does. OverlayRulesTest is the real gate (it fails the build);
+# this is the early warning, and where the two ever differ the test wins.
+overlay_scan() {
+	perl -e '
+		undef $/;
+		my $f = shift; open(F, $f) or exit; my $s = <F>; close F;
+		$s =~ s{(//[^\n]*)|(/\*.*?\*/)|("(?:[^"\\\n]|\\.)*")|(\x27(?:[^\x27\\\n]|\\.)*\x27)}{my $m = $+; $m =~ s/[^\n]/ /g; $m}gse;
+		(my $ns = $s) =~ s/^\s*(?:import|package)\b[^;]*;//mg;
+		my $style = $ns =~ /\b\w*(?:OverlayStyle|OverlayTheme)\s*\.\s*\w/;
+		sub line { my $t = substr($s, 0, $_[0]); return 1 + ($t =~ tr/\n//); }
+		if (!$style) {
+			while ($s =~ /\b(OverlayPanel|PanelComponent|TitleComponent|LineComponent)\b/g) {
+				print "$f:" . line($-[0]) . "  $1 without the plugin\x27s OverlayStyle/OverlayTheme\n";
+			}
+		}
+		my $w = qr/(?:\b(?:\w+\s*\.\s*)*WHITE\b|\b(?:\w+\s*\.\s*)*Color\s*\.\s*white\b|\bnew\s+(?:\w+\s*\.\s*)*Color\s*\(\s*(?:255\s*,\s*255\s*,\s*255(?:\s*,\s*(?:255|0xFF|0xff))?|0x[fF]{6}|0x[fF]{8}|16777215)\s*\))/;
+		my %n; while ($s =~ /\b(\w+)\s*=\s*$w/g) { $n{$1} = 1; }
+		while ($s =~ /\brenderTextLocation\s*\(([^;]*);/g) {
+			my ($args, $at) = ($1, $-[0]);
+			my $white = $args =~ $w;
+			for my $v (keys %n) { $white ||= $args =~ /\b\Q$v\E\b/; }
+			print "$f:" . line($at) . "  renderTextLocation with white text\n" if $white;
+		}
+	' "$1"
+}
+stock_out=""
+while IFS= read -r f; do
+	[ -n "$f" ] || continue
+	stock_out="$stock_out$(overlay_scan "$f")"$'\n'
+done < <(find "$SRC" -name '*.java' 2>/dev/null)
+if [ -n "${stock_out//[$'\n']/}" ]; then
+	warn "stock-styled overlay — hard rule: every overlay uses the plugin's own OverlayStyle/OverlayTheme (OverlayRulesTest is the gate and fails the build)"
+	printf '%s' "$stock_out" | sed '/^$/d; s/^/         /'
+else
+	pass "no stock-styled overlays"
 fi
 
 if out=$(hits 'log\.info'); [ -n "$out" ]; then
