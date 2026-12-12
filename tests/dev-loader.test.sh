@@ -468,6 +468,34 @@ test_next_run_recovers_a_crashed_session() {
 	check "profile back to original" cmp -s "$RL/profiles2/Main-1.properties" "$T/main.orig"
 }
 
+# RUNELITE-817: the Board's dragged sidebar order is never written, dropped,
+# reordered or reset by a loader run, in the profile it edits or in any other.
+test_loader_leaves_sidebar_keys_byte_identical() {
+	two_plugins
+	make_profile "Main-1.properties" "xp-goalz,group-ironman,quest-helper,combat-vitals"
+	make_profile "Other-2.properties" "quest-helper"
+	local f
+	for f in Main-1.properties Other-2.properties; do
+		printf 'runelite.sidebarOrder=net.runelite.client.plugins.config.Top,B\\:1\nrunelite.sidebarSide=RIGHT\nsidebarfavorites.favoritesV1={"version"\\:2,"x"\\:[1]}\nzzz.last=1\n' \
+			>> "$RL/profiles2/$f"
+		grep -E '^(runelite\.sidebarOrder|runelite\.sidebarSide|sidebarfavorites\.)' "$RL/profiles2/$f" > "$T/$f.sidebar.before"
+	done
+
+	printf '\n' | loader --plugins combat-vitals,group-ironman --fast >/dev/null
+
+	for f in Main-1.properties Other-2.properties; do
+		grep -E '^(runelite\.sidebarOrder|runelite\.sidebarSide|sidebarfavorites\.)' "$RL/profiles2/$f" > "$T/$f.sidebar.after"
+		check "$f sidebar lines byte-identical after run" cmp -s "$T/$f.sidebar.before" "$T/$f.sidebar.after"
+		check "$f sidebar lines byte-identical during run" \
+			sh -c "grep -E '^(runelite\\.sidebarOrder|runelite\\.sidebarSide|sidebarfavorites\\.)' '$FAKE_STATE/profiles-during-run/$f' | cmp -s - '$T/$f.sidebar.before'"
+	done
+	check "set_prop refuses runelite.sidebarOrder" fails fn set_prop "$RL/profiles2/Main-1.properties" runelite.sidebarOrder x
+	check "set_prop refuses runelite.sidebarSide" fails fn set_prop "$RL/profiles2/Main-1.properties" runelite.sidebarSide LEFT
+	check "set_prop refuses sidebarfavorites.*" fails fn set_prop "$RL/profiles2/Main-1.properties" sidebarfavorites.favoritesV1 x
+	check "refused writes changed nothing" cmp -s "$T/Main-1.properties.sidebar.before" \
+		<(grep -E '^(runelite\.sidebarOrder|runelite\.sidebarSide|sidebarfavorites\.)' "$RL/profiles2/Main-1.properties")
+}
+
 test_refuses_while_runelite_runs() {
 	two_plugins
 	make_profile "Main-1.properties" "group-ironman"

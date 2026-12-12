@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the template panel module and sidebarPosition wiring.
+"""Tests for the template panel module (it adds no sidebarPosition setting).
 
 Run: python3 -m unittest tests/test_template_panel.py
 """
@@ -71,23 +71,18 @@ class TemplatePanelModuleTest(unittest.TestCase):
                 if line.strip().startswith("import ") and line.strip().endswith(";")
             ]
             self.assertEqual(len(imports), len(set(imports)), msg="duplicate imports: %s" % imports)
-            self.assertIn("import net.runelite.client.events.ConfigChanged;", imports)
-            self.assertIn("onSidebarConfigChanged(ConfigChanged event)", plugin_src)
-            self.assertIn("sidebarButton.add(config.sidebarPosition());", plugin_src)
+            self.assertIn("sidebarButton.add();", plugin_src)
             self.assertIn("sidebarButton.remove();", plugin_src)
+            self.assertNotIn("onSidebarConfigChanged", plugin_src)
+            self.assertNotIn("sidebarPosition", plugin_src)
 
-            # Config key exists in @ConfigGroup and has expected metadata.
+            # No sidebar position setting: RuneLite's drag order is the only control.
             self.assertIn("@ConfigGroup", config_src)
-            self.assertIn('keyName = "sidebarPosition"', config_src)
-            self.assertIn('name = "Sidebar position"', config_src)
-            self.assertIn("import net.runelite.client.config.Range;", config_src)
-            self.assertIn("SamplePanelSidebarButton.DEFAULT_PRIORITY", config_src)
-
-            # README documents the key and hub_ready verifies it cleanly.
-            self.assertIn("`sample-panel.sidebarPosition`", readme)
+            self.assertNotIn("sidebarPosition", config_src)
+            self.assertNotIn("Sidebar position", config_src)
+            self.assertNotIn("sidebarPosition", readme)
             keys, groups = hub_ready.config_keys(repo)
-            self.assertIn("sidebarPosition", keys)
-            self.assertIn("sidebarPosition", hub_ready.named_keys(readme, groups))
+            self.assertNotIn("sidebarPosition", keys)
             self.assertEqual(hub_ready.check_config(repo), [])
 
             # Token budget passes and stays well under 190k.

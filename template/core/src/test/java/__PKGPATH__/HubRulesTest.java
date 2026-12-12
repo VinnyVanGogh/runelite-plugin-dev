@@ -84,6 +84,39 @@ public class HubRulesTest
 		assertTrue("Plugin Hub rule violations:\n  " + String.join("\n  ", violations), violations.isEmpty());
 	}
 
+	/**
+	 * RuneLite saves the user's dragged sidebar order in their profile; a per-plugin
+	 * "Sidebar position" setting fights it (Board 2026-12-11). The key is a string
+	 * literal, which the rules above strip, so this reads the raw source.
+	 */
+	private static final Pattern SIDEBAR_POSITION_KEY =
+		Pattern.compile("keyName\\s*=\\s*\"sidebarPosition\"");
+
+	@Test
+	public void noSidebarPositionSetting() throws IOException
+	{
+		List<String> violations = new ArrayList<>();
+		for (Path file : javaFiles())
+		{
+			String raw = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+			Matcher m = SIDEBAR_POSITION_KEY.matcher(raw);
+			while (m.find())
+			{
+				violations.add(file + ":" + lineOf(raw, m.start())
+					+ "  keyName \"sidebarPosition\": drop the setting, RuneLite's drag order is the only control");
+			}
+		}
+		assertTrue("Sidebar position setting found:\n  " + String.join("\n  ", violations), violations.isEmpty());
+	}
+
+	@Test
+	public void sidebarPositionCheckCatchesWhatItClaims()
+	{
+		assertTrue(SIDEBAR_POSITION_KEY.matcher("@ConfigItem(keyName = \"sidebarPosition\", name = \"x\")").find());
+		assertTrue(SIDEBAR_POSITION_KEY.matcher("keyName=\"sidebarPosition\"").find());
+		assertTrue(!SIDEBAR_POSITION_KEY.matcher("keyName = \"showOverlay\"").find());
+	}
+
 	/** The checker has to fire on what it is meant to catch, or its silence means nothing. */
 	@Test
 	public void rulesCatchWhatTheyClaim()
