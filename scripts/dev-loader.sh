@@ -1406,12 +1406,14 @@ progress_start() {
 	local java
 	java=$(progress_java) || { warn "no java found for the loading window; continuing without it."; return 0; }
 	# UIElement: no Dock icon of its own (the client owns the Dock icon). headless=false
-	# in case JAVA_TOOL_OPTIONS says otherwise. The last argument is this loader's PID:
-	# the window closes itself if the loader dies without a word. Not `nohup`: it
-	# cannot run a shell function (the tests' fake java). disown keeps the shell's exit
-	# from hanging it up.
+	# in case JAVA_TOOL_OPTIONS says otherwise. The last argument is the PID the window
+	# watches: it closes itself when that process is gone without a word. That is this
+	# loader, or, under the native launcher (DEV_LOADER_WATCH_PID), the app's own process,
+	# which outlives the loader and goes on to become the client. Not `nohup`: it cannot
+	# run a shell function (the tests' fake java). disown keeps the shell's exit from
+	# hanging it up.
 	"$java" -Djava.awt.headless=false -Dapple.awt.UIElement=true -XX:TieredStopAtLevel=1 \
-		"$PROGRESS_SRC" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" "$PROGRESS_FAIL_CLOSE" "$$" \
+		"$PROGRESS_SRC" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" "$PROGRESS_FAIL_CLOSE" "${DEV_LOADER_WATCH_PID:-$$}" \
 		>>"$STATE_DIR/progress-window.log" 2>&1 </dev/null &
 	PROGRESS_PID=$!
 	PROGRESS_STARTED=$(ps -p "$PROGRESS_PID" -o lstart= 2>/dev/null || true)
@@ -1450,14 +1452,6 @@ progress_done() { progress_set done 100 "Starting RuneLite"; PROGRESS_ON=0; }
 # dies with the exec, so a separate process waits for the client PID (the same
 # PID as this loader) to go away, then runs --restore and the perf summary.
 start_exec_watcher() {
-	# The log is opened here, by the loader, and the watcher inherits the open file.
-	# Opening it in the forked child failed in Dev.app's first real launch
-	# ("Operation not permitted" on the append, while this process wrote it fine), and
-	# a watcher that never starts leaves the sideload folder and lock behind.
-	{ exec 3>>"${CLIENT_LOG:-/dev/null}"; } 2>/dev/null || {
-		warn "--exec: cannot append to the client log ${CLIENT_LOG:-}; the watcher's output is dropped."
-		exec 3>>/dev/null
-	}
 	nohup bash -c '
 		pid=$1 loader=$2 summary=$3 jfr=$4
 		while kill -0 "$pid" 2>/dev/null; do sleep 1; done
@@ -1465,103 +1459,18 @@ start_exec_watcher() {
 		"$loader" --restore
 		if [ -n "$jfr" ] && [ -s "$jfr" ] && [ -x "$summary" ]; then "$summary" "$jfr"; fi
 	' _ "${1:-$$}" "$SCRIPT_DIR/dev-loader.sh" "$PERF_SUMMARY_SCRIPT" "${PERF_FILE:-}" \
-		>&3 2>&1 </dev/null &
+		>>"${CLIENT_LOG:-/dev/null}" 2>&1 </dev/null &
 	EXEC_WATCHER_PID=$!
 	disown "$EXEC_WATCHER_PID" 2>/dev/null || true
-	exec 3>&-
-}
-
-# exec_classpath_check <classpath> <main class>: before the loader becomes the client,
-# prove the JVM it is about to start can reach its main class, and write what it found
-# to the log (Board 2026-12-11: Dev.app's exec'd client died with "Could not find or
-# load main class" although the .class file was on disk; the cause was never seen).
-# Returns 1, with the reason in EXEC_CHECK_WHY, when the exec would fail that way:
-#   - the main class file is in a classpath directory but this process cannot open it
-#     (macOS privacy / permissions), or
-#   - it is in none of the existing directories and a classpath directory is missing
-#     (the build that makes it did not run).
-# Jars are not opened: a class that lives in one cannot be told from here.
-EXEC_CHECK_WHY=""
-exec_classpath_check() {
-	local rel="${2//.//}.class" entry found="" n=0 missing=0 first_missing="" err="" status
-	local -a entries=()
-	IFS=: read -r -a entries <<< "$1"
-	for entry in ${entries[@]+"${entries[@]}"}; do
-		n=$((n + 1))
-		if [ ! -e "$entry" ]; then
-			missing=$((missing + 1))
-			case "$entry" in *.jar) ;; *) [ -n "$first_missing" ] || first_missing=$entry ;; esac
-		elif [ -z "$found" ] && [ -f "$entry/$rel" ]; then
-			found="$entry/$rel"
-		fi
-	done
-	if [ -n "$found" ]; then
-		err=$({ head -c 4 < "$found" > /dev/null; } 2>&1) && status=readable || status="UNREADABLE (${err:-unknown error})"
-	elif [ -n "$first_missing" ]; then
-		status="NOT BUILT (classpath directory missing: $first_missing)"
-	else
-		status="not in a directory entry (jar or unknown)"
-	fi
-	say "Exec check: $n classpath entries ($missing missing); main class file ${found:-$rel}: $status"
-	case "$status" in
-	UNREADABLE* | "NOT BUILT"*) EXEC_CHECK_WHY=$status; return 1 ;;
-	esac
-	return 0
-}
-
-# exec_jvm_finish: EXEC_JVM is what Gradle's allJvmArgs listed, EXEC_JVMX what the run
-# task's own jvmArgs listed. Board 2026-12-11, twice: Dev.app's exec'd client died with
-# "Assertions are not enabled, add -ea to your VM options" because the java line had
-# the default -D properties and none of `run`'s own arguments (no -ea, no
-# --add-exports, no JFR). Gradle's view of them is not something to trust blindly, so:
-#   1. add the explicit jvmArgs allJvmArgs did not list;
-#   2. then make sure what RuneLite's developer client cannot start without is there,
-#      whatever Gradle said: -ea (unless -da was asked for by name), and on macOS the
-#      com.apple.eawt export (RuneLite's OSXFullScreenAdapter dies without it).
-#      Every addition is logged, so app.log says where the line came from;
-#   3. if perf monitoring is on and JFR still is not in the line, add it.
-# Bash 3.2 (no namerefs): works on the EXEC_JVM and EXEC_JVMX globals.
-EXEC_JVM=()
-EXEC_JVMX=()
-exec_jvm_finish() {
-	local a x seen have_ea=0 have_da=0 have_exports=0 have_jfr=0 q
-	for x in ${EXEC_JVMX[@]+"${EXEC_JVMX[@]}"}; do
-		seen=0
-		for a in ${EXEC_JVM[@]+"${EXEC_JVM[@]}"}; do [ "$a" = "$x" ] && { seen=1; break; }; done
-		[ "$seen" = 1 ] || EXEC_JVM+=("$x")
-	done
-	for a in ${EXEC_JVM[@]+"${EXEC_JVM[@]}"}; do
-		case "$a" in
-		-ea | -enableassertions) have_ea=1 ;;
-		-da | -disableassertions) have_da=1 ;;
-		*com.apple.eawt*) have_exports=1 ;;
-		-XX:StartFlightRecording*) have_jfr=1 ;;
-		esac
-	done
-	if [ "$have_ea" = 0 ] && [ "$have_da" = 0 ]; then
-		EXEC_JVM+=("-ea")
-		say "Exec: added -ea (Gradle did not list it; the client refuses to start without it)."
-	fi
-	if [ "$have_exports" = 0 ] && [ "${DEV_LOADER_UNAME:-$(uname -s)}" = Darwin ]; then
-		EXEC_JVM+=("--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED")
-		say "Exec: added --add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED (Gradle did not list it; the macOS client needs it)."
-	fi
-	if [ "$have_jfr" = 0 ] && [ "$PERF" = 1 ] && [ -n "${PERF_FILE:-}" ]; then
-		q=$PERF_FILE
-		case "$q" in *" "* | *,*) q="\"$q\"" ;; esac
-		EXEC_JVM+=("-XX:FlightRecorderOptions=stackdepth=128" "-XX:StartFlightRecording=dumponexit=true,filename=$q,settings=profile,disk=true,maxsize=256m")
-		say "Exec: added the JFR flags for $PERF_FILE (Gradle did not list them)."
-	fi
-	return 0
 }
 
 # exec_client <client args> <gradle run args...>: ask Gradle for the host
 # plugin's `run` command (the same init scripts, so JFR and -Xdock:name are in
 # the JVM args) and `exec java` with it. Returns only if that is not possible.
 exec_client() {
-	local cargs_str=$1 a n=0 rc=0 line out java="" wd="" main="" cp="" assert=unknown
+	local cargs_str=$1 a n=0 rc=0 line out java="" wd="" main="" cp=""
 	shift
-	local -a resolve=(-q devLoaderPrintRun --init-script "$PRINT_RUN_INIT_SCRIPT") jvm=() jvmx=() cargs=()
+	local -a resolve=(-q devLoaderPrintRun --init-script "$PRINT_RUN_INIT_SCRIPT") jvm=() cargs=()
 	[ -f "$PRINT_RUN_INIT_SCRIPT" ] || { warn "--exec: $PRINT_RUN_INIT_SCRIPT is missing; using ./gradlew run."; return 1; }
 	for a in "$@"; do # drop "run" and "--args=...": the print task takes the init scripts only
 		n=$((n + 1))
@@ -1575,19 +1484,19 @@ exec_client() {
 		DEVLOADER_MAIN=*) main=${line#*=} ;;
 		DEVLOADER_CP=*) cp=${line#*=} ;;
 		DEVLOADER_JVMARG=*) jvm+=("${line#*=}") ;;
-		DEVLOADER_JVMARG_EXPLICIT=*) jvmx+=("${line#*=}") ;;
-		DEVLOADER_ASSERT=*) assert=${line#*=} ;;
 		esac
 	done <<< "$out"
 	if [ "$rc" -ne 0 ] || [ -z "$main" ] || [ "$main" = null ] || [ -z "$cp" ] || [ ! -x "$java" ]; then
 		warn "--exec: could not resolve the run command from Gradle (status $rc, main '${main}', classpath $([ -n "$cp" ] && echo set || echo empty), java '${java}'${java:+ $([ -x "$java" ] && echo executable || echo not executable)}); using ./gradlew run."
 		return 1
 	fi
-	say "Resolved run command: ${#jvm[@]} JVM args from Gradle's allJvmArgs, ${#jvmx[@]} from its explicit jvmArgs; run.enableAssertions=$assert"
-	EXEC_JVM=(${jvm[@]+"${jvm[@]}"})
-	EXEC_JVMX=(${jvmx[@]+"${jvmx[@]}"})
-	exec_jvm_finish
-	jvm=(${EXEC_JVM[@]+"${EXEC_JVM[@]}"})
+	# RuneLite's dev main (ExternalPluginManager.loadBuiltin) refuses to start
+	# without assertions: "Assertions are not enabled, add '-ea'". `gradlew run`
+	# gets it from the build, but Gradle reports it as JavaExec.enableAssertions,
+	# not in allJvmArgs, so the exec'd java must always add it.
+	local have_ea=0
+	for a in ${jvm[@]+"${jvm[@]}"}; do case "$a" in -ea | -enableassertions) have_ea=1 ;; esac; done
+	[ "$have_ea" = 1 ] || jvm=(-ea ${jvm[@]+"${jvm[@]}"})
 	[ -n "$DOCK_ICON" ] && [ -f "$DOCK_ICON" ] && jvm+=("-Xdock:icon=$DOCK_ICON")
 	if [ -n "$DOCK_NAME" ]; then
 		local have=0
@@ -1597,15 +1506,7 @@ exec_client() {
 	read -r -a cargs <<< "$cargs_str"
 	[ -d "$wd" ] || wd=${P_SRC[0]}
 	cd "$wd" || { warn "--exec: cannot cd to $wd; using ./gradlew run."; return 1; }
-	if ! exec_classpath_check "$cp" "$main"; then
-		warn "--exec: this process cannot start the client: $EXEC_CHECK_WHY; using ./gradlew run (Gradle starts the client itself)."
-		case "$EXEC_CHECK_WHY" in
-		UNREADABLE*) warn "If this is macOS privacy, allow $DOCK_NAME (or the app that started it) under System Settings > Privacy & Security > Files and Folders > Documents Folder." ;;
-		esac
-		return 1
-	fi
 	notify "Starting ${DOCK_NAME:-RuneLite Dev}"
-	progress_done # just before the exec; the window closes on it
 	say "Exec: $java ${jvm[*]+${jvm[*]}} -cp <classpath> $main ${cargs[*]}"
 	trap - EXIT INT TERM
 	CLEANUP_ARMED=0
@@ -1616,6 +1517,12 @@ exec_client() {
 		if { printf '%s\0' "${CLIENT_LOG:-}" "$wd" "$java" ${jvm[@]+"${jvm[@]}"} -cp "$cp" "$main" "${cargs[@]}"; } > "$PRINT_EXEC"; then
 			printf '%s\n' "$watch" > "$LOCK"
 			start_exec_watcher "$watch"
+			# The loader is done but the client is not up yet: the native launcher starts
+			# the JVM next, in $watch. The window stays on "Starting RuneLite" and watches
+			# $watch (progress_start gave it that pid); the launcher writes state=done once
+			# the client's first window exists, or state=failed if the JVM cannot start.
+			progress_set building 92 "Starting RuneLite"
+			PROGRESS_ON=0
 			exit 0
 		fi
 		trap on_exit EXIT
@@ -1625,6 +1532,7 @@ exec_client() {
 		warn "--print-exec: could not write $PRINT_EXEC; using ./gradlew run."
 		return 1
 	fi
+	progress_done # this process becomes the client: nothing is left to watch it, so close the window now
 	start_exec_watcher
 	shopt -s execfail
 	if [ -n "$CLIENT_LOG" ]; then
@@ -1674,7 +1582,9 @@ launch() {
 		say "Note: no Jagex launcher credentials file. Log in with the client's Jagex account panel, or see the README."
 	say "Launching the dev client from ${P_NAME[0]}${others:+ with ${others#, } sideloaded}. Close it to put everything back."
 	act "forget any earlier dev session" rm -f "$STATE_DIR/session"
-	progress_set building 88 "Starting RuneLite"
+	# Not "Starting ...": the window's 60 s starting timer runs from the first line that
+	# says so, and resolving the run command through Gradle can take most of that.
+	progress_set building 88 "Resolving the client's run command"
 	if [ "$EXEC_CLIENT" = 1 ] && ! is_dry; then
 		if [ "$PERF_LIVE" = 1 ]; then
 			warn "--exec cannot run the live perf view (it needs this process to stay); using ./gradlew run."

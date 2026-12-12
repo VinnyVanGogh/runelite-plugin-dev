@@ -18,13 +18,26 @@
  *      (java_md_macosx.m, apple_main). `g_jli` tells that second call to go
  *      straight to JLI_Launch.
  * If libjli cannot be loaded, it falls back to exec'ing java (the old way).
+ *
+ * Loading window: the loader (scripts/dev-loader.sh) shows scripts/ProgressWindow.java
+ * and leaves it on "Starting RuneLite" when it hands over, watching this process.
+ * It must stay up until the client is really there, so this launcher rewrites the
+ * window's status file (the same key=value file the loader writes, DEV_LOADER_PROGRESS_FILE):
+ *   - state=done once this process owns an on-screen window (the client's first one,
+ *     splash included), found with CGWindowListCopyWindowInfo; no permission is needed
+ *     for the owner pid and layer;
+ *   - state=failed if the process exits before that happened (the JVM could not start).
+ * Nothing is written when there is no status file, i.e. no window was started.
  */
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +64,77 @@ static void logmsg(const char *msg, const char *detail) {
 	fprintf(stderr, "runelite-dev launcher: %s%s%s\n", msg, detail ? ": " : "", detail ? detail : "");
 }
 
+/* ---- loading window status (see the header comment) ---- */
+
+static char g_progress[PATH_MAX]; /* the window's status file; empty if unknown */
+static volatile int g_window_seen = 0;
+
+/* Rewrites the status file whole and moves it into place (the window never reads a
+ * half write). Does nothing when the file is not there: no window was started. */
+static void progress_write(const char *state, int percent, const char *text) {
+	struct stat st;
+	char tmp[PATH_MAX];
+	if (g_progress[0] == '\0' || stat(g_progress, &st) != 0) return;
+	snprintf(tmp, sizeof tmp, "%s.launcher.tmp", g_progress);
+	FILE *f = fopen(tmp, "w");
+	if (f == NULL) return;
+	fprintf(f, "state=%s\npercent=%d\ntext=%s\n", state, percent, text);
+	fclose(f);
+	rename(tmp, g_progress);
+}
+
+/* True when this process owns an on-screen, normal-layer window. */
+static int own_window_exists(void) {
+	CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+	int found = 0;
+	if (list == NULL) return 0;
+	CFIndex n = CFArrayGetCount(list);
+	for (CFIndex i = 0; i < n && !found; i++) {
+		CFDictionaryRef w = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);
+		CFNumberRef pidn = (CFNumberRef)CFDictionaryGetValue(w, kCGWindowOwnerPID);
+		CFNumberRef layern = (CFNumberRef)CFDictionaryGetValue(w, kCGWindowLayer);
+		int p = 0, layer = -1;
+		if (pidn != NULL) CFNumberGetValue(pidn, kCFNumberIntType, &p);
+		if (layern != NULL) CFNumberGetValue(layern, kCFNumberIntType, &layer);
+		if (p == (int)getpid() && layer == 0) found = 1;
+	}
+	CFRelease(list);
+	return found;
+}
+
+/* Polls for the client's first window; the window closes itself after 60 s anyway. */
+static void *watch_for_window(void *arg) {
+	(void)arg;
+	for (int i = 0; i < 240; i++) {
+		if (own_window_exists()) {
+			g_window_seen = 1;
+			progress_write("done", 100, "RuneLite is up");
+			return NULL;
+		}
+		usleep(250000);
+	}
+	return NULL;
+}
+
+/* The process is ending: if the client never showed a window, say so. */
+static void at_exit_report(void) {
+	if (!g_window_seen) {
+		progress_write("failed", 100, "RuneLite exited before its window appeared.");
+	}
+}
+
+static void start_window_watch(void) {
+	pthread_t t;
+	pthread_attr_t attr;
+	atexit(at_exit_report);
+	if (pthread_attr_init(&attr) != 0) return;
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	if (pthread_create(&t, &attr, watch_for_window, NULL) != 0) {
+		logmsg("cannot start the window watcher", strerror(errno));
+	}
+	pthread_attr_destroy(&attr);
+}
+
 int main(int argc, char **argv) {
 	if (g_jli != NULL) {
 		return jli(argc, argv); /* second call, on the Java main thread */
@@ -58,7 +142,13 @@ int main(int argc, char **argv) {
 
 	/* App log for our own messages (run.sh appends to the same file). */
 	const char *home = getenv("HOME");
+	const char *pfile = getenv("DEV_LOADER_PROGRESS_FILE");
 	char path[PATH_MAX];
+	if (pfile != NULL && *pfile) {
+		snprintf(g_progress, sizeof g_progress, "%s", pfile);
+	} else if (home != NULL) {
+		snprintf(g_progress, sizeof g_progress, "%s/.runelite/dev-loader/progress", home);
+	}
 	if (home != NULL) {
 		snprintf(path, sizeof path, "%s/.runelite/dev-loader", home);
 		mkdir(path, 0755);
@@ -178,6 +268,7 @@ int main(int argc, char **argv) {
 		}
 	}
 	if (g_jli != NULL) {
+		start_window_watch(); /* the loading window stays up until the client's window exists */
 		return jli(jargc, jargv);
 	}
 	execv(jargv[0], jargv);

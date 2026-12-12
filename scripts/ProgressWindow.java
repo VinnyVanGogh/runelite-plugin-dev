@@ -47,9 +47,14 @@ import javax.swing.UIManager;
  *
  * building: the text and the bar. done: closes. failed: the text (the failing plugin) and a
  * "Show log" button that opens <log>, then closes itself after <fail-close seconds>.
- * It also closes when the loader process is gone without ever saying failed or done (killed),
- * 60 seconds after the loader said it was starting the client, and 30 minutes after it
- * opened at all, so nothing can leave it up forever.
+ * It also closes when the watched process (the last argument) is gone without ever saying failed
+ * or done (killed), 60 seconds after the status first said "Starting ...", and 30 minutes after
+ * it opened at all, so nothing can leave it up forever.
+ *
+ * The watched process is the loader, or under RuneLite Dev.app's native launcher the launcher
+ * itself (DEV_LOADER_WATCH_PID): the loader exits before the JVM exists, so the launcher keeps
+ * the window up on "Starting RuneLite" and writes done when the client's first window is on
+ * screen, or failed if the JVM exits before that (scripts/dev-app/launcher.c).
  *
  * Test modes, no display needed (the tests run them with -Djava.awt.headless=true):
  *   --selftest                                   the close rules, printed PASS/FAIL, exit 1 on a failure
@@ -418,6 +423,21 @@ public class ProgressWindow {
 		expect("Starting: stays up at first", null, life.tick(st("building", "Starting RuneLite"), true, t0));
 		expect("Starting for over 60s: closes", "the client took over 60s to start",
 			life.tick(st("building", "Starting RuneLite"), true, t0 + 60_001));
+
+		// Native launcher hand-over: the loader has exited, the watched process is the app's
+		// launcher, which becomes the client. The window stays until the launcher says done.
+		life = new Lifecycle(20_000L, t0);
+		expect("hand-over: launcher alive on Starting: stays up", null, life.tick(st("building", "Starting RuneLite"), true, t0 + 10_000));
+		expect("hand-over: the launcher's done closes it", "the loader started the client",
+			life.tick(st("done", "RuneLite is up"), true, t0 + 12_000));
+		life = new Lifecycle(20_000L, t0);
+		life.tick(st("building", "Starting RuneLite"), false, t0);
+		life.tick(st("building", "Starting RuneLite"), false, t0 + 250);
+		expect("hand-over: the JVM failed and the launcher is gone: closes", "the loader is gone",
+			life.tick(st("building", "Starting RuneLite"), false, t0 + 500));
+		life = new Lifecycle(20_000L, t0);
+		expect("hand-over: the launcher's failed shows the failure", null,
+			life.tick(st("failed", "RuneLite exited before its window appeared."), false, t0 + 1000));
 
 		life = new Lifecycle(20_000L, t0);
 		expect("open for 30 minutes: closes", "open for 30 minutes", life.tick(st("building", "Building X"), true, t0 + 30 * 60_000L + 1));

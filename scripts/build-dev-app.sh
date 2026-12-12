@@ -177,7 +177,8 @@ bash -n "$RUN_SH" || die "generated run.sh has a syntax error"
 # The app's executable: the native launcher (scripts/dev-app/launcher.c) when
 # clang is here, else run.sh itself.
 if command -v clang >/dev/null 2>&1 &&
-	clang -O2 -Wall -o "$EXE" "$SCRIPT_DIR/dev-app/launcher.c" 2>"$WORK/clang.log"; then
+	clang -O2 -Wall -framework CoreFoundation -framework CoreGraphics \
+		-o "$EXE" "$SCRIPT_DIR/dev-app/launcher.c" 2>"$WORK/clang.log"; then
 	codesign --force -s - "$NEW" >/dev/null 2>&1 || printf 'build-dev-app: warning: ad-hoc codesign failed\n' >&2
 	LAUNCHER_KIND="native launcher (JVM runs in the app's process)"
 else

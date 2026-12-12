@@ -199,10 +199,15 @@ test_app_launch_logs_and_runs_loader() {
 test_app_launch_shows_loading_window_with_the_bundle_icon() {
 	two_plugins
 	build_app
-	DEV_APP_REPO="$REPO" bash "$APP/Contents/MacOS/runelite-dev" </dev/null >/dev/null 2>&1
+	# Contents/MacOS/runelite-dev is the native launcher (Mach-O) when clang is here, so
+	# run what it runs: Contents/Resources/run.sh, as the launcher does, with the file the
+	# loader writes the java command to. Fake Gradle cannot resolve the run command, so the
+	# loader falls back to `gradlew run` and the window is told done before it.
+	DEV_APP_PRINT_EXEC="$T/exec.cmd" DEV_APP_REPO="$REPO" bash "$APP/Contents/Resources/run.sh" </dev/null >/dev/null 2>&1
 	local c
 	c=$(cat "$FAKE_STATE/progress.calls" 2>/dev/null)
 	check "window started once" [ "$(grep -c 'ProgressWindow.java' "$FAKE_STATE/progress.calls")" = 1 ]
+	check "status file ends state=done (before the loader exited)" grep -qx 'state=done' "$RL/dev-loader/progress"
 	check "window got the bundle icon" bash -c '[[ "$1" == *"RuneLite Dev.app/Contents/Resources/icon.icns"* ]]' _ "$c"
 	check "window titled RuneLite Dev" bash -c '[[ "$1" == *"RuneLite Dev"* ]]' _ "$c"
 }

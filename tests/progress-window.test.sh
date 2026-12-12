@@ -55,6 +55,9 @@ test_close_rules_and_status_parsing() {
 	check "failure stays up, then closes after the fail-close seconds" contains "$out" "PASS: failed: closes after the fail-close seconds"
 	check "closes when the loader dies without a word" contains "$out" "PASS: loader gone, 3rd poll: closes"
 	check "failure survives the loader exiting first" contains "$out" "PASS: failed: loader already gone, still up"
+	check "hand-over: stays up while the launcher lives" contains "$out" "PASS: hand-over: launcher alive on Starting: stays up"
+	check "hand-over: closes on the launcher's done" contains "$out" "PASS: hand-over: the launcher's done closes it"
+	check "hand-over: closes when the launcher dies (JVM failed)" contains "$out" "PASS: hand-over: the JVM failed and the launcher is gone: closes"
 }
 
 test_building_state_draws_text_and_bar() {

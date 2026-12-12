@@ -84,32 +84,21 @@ staypoint() { printf '\nTask %s: Fake task title\nmore detail\n' "$3"; }
 # sideload folder and profiles while the "client" is up, then runs
 # $FAKE_STATE/on-run if it exists (to simulate edits or a crash).
 fake_gradlew() {
-	local a
+	local a p
 	printf '%s %s\n' "$PWD" "$*" >> "$FAKE_STATE/gradle.log"
 	# what the loading window would be showing right now
 	[ -f "$HOME/.runelite/dev-loader/progress" ] && cat "$HOME/.runelite/dev-loader/progress" >> "$FAKE_STATE/progress.seen"
 	for a in "$@"; do
 		case "$a" in
-		jar) [ -e "$FAKE_STATE/jar-fail" ] && [[ "$PWD" == *"$(cat "$FAKE_STATE/jar-fail")" ]] && return 1
+		jar) [ -e "$FAKE_STATE/jar-kill" ] && kill -9 $$ # $$ is the loader, even in run_gradle's subshell
+			[ -e "$FAKE_STATE/jar-fail" ] && [[ "$PWD" == *"$(cat "$FAKE_STATE/jar-fail")" ]] && return 1
 			mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
 		devLoaderPrintRun) # --exec's resolve step: print what `run` would start
 			[ -e "$FAKE_STATE/resolve-fail" ] && return 1
 			printf 'Some gradle chatter\nDEVLOADER_JAVA=%s\nDEVLOADER_WD=%s\nDEVLOADER_MAIN=net.example.FakeMain\n' "$FAKE_STATE/fake-java" "$PWD"
-			if [ -e "$FAKE_STATE/bare-resolve" ]; then
-				# What the Board's Mac really printed on 2026-12-11 (app.log): only Gradle's
-				# default -D properties; none of the run task's own jvmArgs, assertions "off".
-				printf 'DEVLOADER_CP=%s\n' "$([ -e "$FAKE_STATE/cp" ] && cat "$FAKE_STATE/cp" || printf '/a/one.jar:/b/two.jar')"
-				printf 'DEVLOADER_JVMARG=-Dfile.encoding=UTF-8\nDEVLOADER_JVMARG=-Duser.country=US\nDEVLOADER_JVMARG=-Duser.language=en\nDEVLOADER_JVMARG=-Duser.variant\n'
-				printf 'DEVLOADER_ASSERT=false\n'
-				[ -e "$FAKE_STATE/explicit" ] && cat "$FAKE_STATE/explicit"
-				return 0
-			fi
-			printf 'DEVLOADER_CP=%s\nDEVLOADER_JVMARG=-Xmx512m\nDEVLOADER_JVMARG=--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED\n' \
-					"$([ -e "$FAKE_STATE/cp" ] && cat "$FAKE_STATE/cp" || printf '/a/one.jar:/b/two.jar')"
+			printf 'DEVLOADER_CP=/a/one.jar:/b/two.jar\nDEVLOADER_JVMARG=-Xmx512m\nDEVLOADER_JVMARG=--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED\n'
 			# what the init scripts passed on the command line shows up as JVM args, like the real ones do
-			# Gradle folds -ea out of jvmArgs into enableAssertions, so it is NOT listed above
-			[ -e "$FAKE_STATE/assert-off" ] && printf 'DEVLOADER_ASSERT=false\n' || printf 'DEVLOADER_ASSERT=true\n'
-			case "$*" in *-PdevLoaderDockName=*) printf 'DEVLOADER_JVMARG=-Xdock:name=%s\n' "${*##*-PdevLoaderDockName=}" ;; esac
+			for p in "$@"; do case "$p" in -PdevLoaderDockName=*) printf 'DEVLOADER_JVMARG=-Xdock:name=%s\n' "${p#-PdevLoaderDockName=}" ;; esac; done # per-arg: bash 3.2 applies ${*##..} to each param
 			case "$*" in *-PdevLoaderJfrFile=*) printf 'DEVLOADER_JVMARG=-XX:StartFlightRecording=filename=jfr-here\n' ;; esac
 			;;
 		run)
@@ -123,14 +112,20 @@ fake_gradlew() {
 	return 0
 }
 
+# Stands in for the java that runs the loading window: records its args and the status
+# file it was started on. (The window itself is tests/progress-window.test.sh.)
+fake_progress_java() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
+	cp "$HOME/.runelite/dev-loader/progress" "$FAKE_STATE/progress.at-start" 2>/dev/null
+	return 0
+}
+
 make_fakes() {
 	export -f pgrep fzf gh pbcopy staypoint fake_gradlew
 	export DEV_LOADER_GRADLEW=fake_gradlew
-	# --exec and --progress open a loading window: never a real one from a test.
+	# --exec, --print-exec and --progress open a loading window: never a real one from a test.
 	export -f fake_progress_java
 	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java
-	# The exec'd client's macOS-only argument is decided by this, not by the test machine.
-	export DEV_LOADER_UNAME=Darwin
 }
 
 make_plugin() { # make_plugin <dir> <slug> <displayName>
@@ -193,10 +188,6 @@ run_test() {
 
 fn() { # fn <loader function> <args...>: call one function of the sourced loader, in its own bash
 	bash -c 'source "$1"; shift; "$@"' fn-test "$LOADER" "$@"
-}
-
-fnx() { # fnx '<shell code>': run that code in a bash that has sourced the loader
-	bash -c 'source "$1"; eval "$2"' fn-test "$LOADER" "$1"
 }
 
 fails() { ! "$@" >/dev/null 2>&1; }
@@ -630,6 +621,7 @@ test_exec_client_replaces_the_loader_process() {
 	export -f fake_notify
 	export DEV_LOADER_NOTIFY=fake_notify
 	local pid rc=0
+	: > "$T/icon.icns" # the loader only adds -Xdock:icon when the file exists
 	bash "$LOADER" --plugins group-ironman,combat-vitals --fast --no-prompt --exec \
 		--dock-name "RuneLite Dev" --dock-icon "$T/icon.icns" </dev/null >"$T/loader.out" 2>&1 &
 	pid=$!
@@ -661,147 +653,6 @@ test_exec_client_replaces_the_loader_process() {
 	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
-# ------------------------------------------------------ loading window (--exec)
-
-# Stands in for the java that runs the loading window: records its args and the status
-# file it was started on. (The window itself is tests/progress-window.test.sh.)
-fake_progress_java() {
-	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
-	cp "$HOME/.runelite/dev-loader/progress" "$FAKE_STATE/progress.at-start" 2>/dev/null
-	return 0
-}
-progress_env() { export -f fake_notify; export DEV_LOADER_NOTIFY=fake_notify; }
-progress_unenv() { unset DEV_LOADER_NOTIFY; }
-progress_field() { sed -n "s/^$1=//p" "$HOME/.runelite/dev-loader/progress" | tail -n 1; }
-# the texts the window would have shown, in order, without repeats
-progress_texts() { sed -n 's/^text=//p' "$FAKE_STATE/progress.seen" | uniq; }
-
-test_window_started_in_app_mode_with_status_file() {
-	two_plugins
-	make_fake_java
-	progress_env
-	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec --dock-name "RuneLite Dev" --dock-icon "$T/icon.icns" </dev/null >/dev/null
-	progress_unenv
-	wait_for 5 test -s "$FAKE_STATE/progress.calls"
-	check "window java ran exactly once" [ "$(wc -l < "$FAKE_STATE/progress.calls" | tr -d ' ')" = 1 ]
-	local c
-	c=$(cat "$FAKE_STATE/progress.calls")
-	check "a real window, not headless" contains "$c" "-Djava.awt.headless=false"
-	check "no Dock icon of its own" contains "$c" "-Dapple.awt.UIElement=true"
-	check "runs the shipped window source" contains "$c" "scripts/ProgressWindow.java"
-	check "told the status file" contains "$c" "$RL/dev-loader/progress"
-	check "told the icon" contains "$c" "$T/icon.icns"
-	check "told the title" contains "$c" "RuneLite Dev"
-	check "told the log to open" contains "$c" "$RL/dev-loader/app.log"
-	check "told how long a failure stays up, then the loader pid" bash -c '[[ "$1" =~ app\.log\ 20\ [0-9]+$ ]]' _ "$c"
-	check "status file existed before the window started" grep -q '^state=' "$FAKE_STATE/progress.at-start"
-	check "first line is the update step" grep -qx 'text=Updating plugins' "$FAKE_STATE/progress.at-start"
-	wait_for 15 test ! -e "$RL/dev-loader/pid"
-}
-
-test_status_file_steps_in_order_and_done_before_exec() {
-	two_plugins
-	make_fake_java
-	progress_env
-	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >/dev/null
-	progress_unenv
-	local texts
-	texts=$(progress_texts | tr '\n' '|')
-	# The first plugin is the host: `gradlew run` builds it, so only the others get a step.
-	check "build steps then start, in order" contains "$texts" "Building Combat Vitals (2 of 2)|Starting RuneLite"
-	local pcts prev=-1 p ok=1
-	pcts=$(sed -n 's/^percent=//p' "$FAKE_STATE/progress.seen" | tr '\n' ' ')
-	for p in $pcts; do [ "$p" -ge "$prev" ] 2>/dev/null || ok=0; prev=$p; done
-	check "percent never goes backwards ($pcts)" [ "$ok" = 1 ]
-	check "percent stays 0..100" [ "$prev" -le 100 ]
-	check "java saw state=done (written just before exec)" grep -qx 'state=done' "$FAKE_STATE/java.progress"
-	check "done is 100 percent" grep -qx 'percent=100' "$FAKE_STATE/java.progress"
-	wait_for 15 test ! -e "$RL/dev-loader/pid"
-}
-
-test_window_never_in_terminal_mode() {
-	two_plugins
-	make_fake_java
-	progress_env
-	loader --plugins group-ironman --fast --no-prompt </dev/null >/dev/null
-	check "plain terminal run: no window" [ ! -e "$FAKE_STATE/progress.calls" ]
-	check "plain terminal run: no status file" [ ! -e "$RL/dev-loader/progress" ]
-	loader --dry-run --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null
-	check "dry-run --exec: no window" [ ! -e "$FAKE_STATE/progress.calls" ]
-	check "dry-run --exec: no status file" [ ! -e "$RL/dev-loader/progress" ]
-	progress_unenv
-}
-
-test_progress_flag_gives_window_without_exec() {
-	two_plugins
-	progress_env
-	loader --plugins group-ironman --fast --no-prompt --progress </dev/null >/dev/null
-	progress_unenv
-	wait_for 5 test -s "$FAKE_STATE/progress.calls"
-	check "window started" [ -s "$FAKE_STATE/progress.calls" ]
-	check "client still started by gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
-	check "window told it is done before gradle run" grep -qx 'state=done' "$RL/dev-loader/progress"
-}
-
-test_build_failure_shows_failing_plugin_and_log() {
-	two_plugins
-	make_fake_java
-	# the second plugin: the first is the host and is never built as a jar
-	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
-	progress_env
-	local rc=0
-	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >"$T/out" 2>&1 || rc=$?
-	progress_unenv
-	check "loader failed" [ "$rc" != 0 ]
-	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
-	check "window was started" [ -s "$FAKE_STATE/progress.calls" ]
-	check "state=failed" [ "$(progress_field state)" = failed ]
-	check "names the failing plugin" contains "$(progress_field text)" "Combat Vitals"
-	check "points at the app log" [ "$(progress_field log)" = "$RL/dev-loader/app.log" ]
-	check "terminal gets the log path" contains "$(cat "$T/out")" "dev-loader: log: $RL/dev-loader/app.log"
-}
-
-# A window that stays up on its own: the real window is one process, so the
-# fake replaces its own subshell with sleep and records that PID.
-fake_progress_java_hangs() {
-	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
-	bash -c 'echo $PPID' > "$FAKE_STATE/progress.pid"
-	exec sleep 120
-}
-
-# Board 2026-12-11: the failure window closes itself (20s; here 1s), and the
-# loader leaves no window process behind even if it never closes itself.
-test_failed_window_is_closed_and_not_left_behind() {
-	two_plugins
-	make_fake_java
-	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
-	export -f fake_progress_java_hangs
-	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java_hangs
-	export DEV_LOADER_PROGRESS_FAIL_CLOSE=1
-	progress_env
-	local rc=0 pid
-	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >"$T/out" 2>&1 || rc=$?
-	progress_unenv
-	unset DEV_LOADER_PROGRESS_FAIL_CLOSE
-	pid=$(cat "$FAKE_STATE/progress.pid" 2>/dev/null)
-	check "loader failed" [ "$rc" != 0 ]
-	check "window told the fail-close seconds" bash -c '[[ "$(cat "$1")" =~ \ 1\ [0-9]+$ ]]' _ "$FAKE_STATE/progress.calls"
-	check "window process is up right after the failure" kill -0 "${pid:-0}"
-	check "window process is gone after the deadline (no window left behind)" wait_for 20 bash -c "! kill -0 '${pid:-0}' 2>/dev/null"
-	kill "${pid:-0}" 2>/dev/null
-	return 0
-}
-
-test_progress_text_cannot_inject_lines() {
-	local f="$T/status"
-	# a plugin name is shown in the text: newlines in it must not add keys
-	DEV_LOADER_PROGRESS_FILE="$f" bash -c 'source "$1"; PROGRESS_ON=1; progress_set building 5 "$2"' x "$LOADER" $'Evil\nstate=done\r\nlog=/etc/passwd'
-	check "still exactly four lines" [ "$(wc -l < "$f" | tr -d ' ')" = 4 ]
-	check "state stayed building" [ "$(sed -n 's/^state=//p' "$f")" = building ]
-	check "log was not overridden" [ "$(sed -n 's/^log=//p' "$f")" != /etc/passwd ]
-	check "the name is still shown, on one line" grep -qx 'text=Evil state=done  log=/etc/passwd' "$f"
-}
-
 test_print_exec_writes_the_command_and_starts_no_java() {
 	two_plugins
 	make_fake_java
@@ -831,6 +682,188 @@ test_print_exec_writes_the_command_and_starts_no_java() {
 	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
+# ------------------------------------------------------ loading window
+
+progress_field() { sed -n "s/^$1=//p" "$HOME/.runelite/dev-loader/progress" | tail -n 1; }
+# the texts the window would have shown, in order, without repeats
+progress_texts() { sed -n 's/^text=//p' "$FAKE_STATE/progress.seen" | uniq; }
+
+test_window_started_in_exec_mode_with_status_file() {
+	two_plugins
+	make_fake_java
+	: > "$T/icon.icns"
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec --dock-name "RuneLite Dev" --dock-icon "$T/icon.icns" </dev/null >/dev/null
+	wait_for 5 test -s "$FAKE_STATE/progress.calls"
+	check "window java ran exactly once" [ "$(wc -l < "$FAKE_STATE/progress.calls" | tr -d ' ')" = 1 ]
+	local c
+	c=$(cat "$FAKE_STATE/progress.calls")
+	check "a real window, not headless" contains "$c" "-Djava.awt.headless=false"
+	check "no Dock icon of its own" contains "$c" "-Dapple.awt.UIElement=true"
+	check "runs the shipped window source" contains "$c" "scripts/ProgressWindow.java"
+	check "told the status file" contains "$c" "$RL/dev-loader/progress"
+	check "told the icon" contains "$c" "$T/icon.icns"
+	check "told the title" contains "$c" "RuneLite Dev"
+	check "told the log to open" contains "$c" "$RL/dev-loader/app.log"
+	check "told how long a failure stays up, then the pid to watch" bash -c '[[ "$1" =~ app\.log\ 20\ [0-9]+$ ]]' _ "$c"
+	check "status file existed before the window started" grep -q '^state=' "$FAKE_STATE/progress.at-start"
+	check "first line is the update step" grep -qx 'text=Updating plugins' "$FAKE_STATE/progress.at-start"
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_status_file_steps_in_order_and_done_before_exec() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >/dev/null
+	local texts
+	texts=$(progress_texts | tr '\n' '|')
+	# The first plugin is the host: `gradlew run` builds it, so only the others get a step.
+	check "build steps then start, in order" contains "$texts" "Building Combat Vitals (2 of 2)|Resolving the client's run command"
+	local pcts prev=-1 p ok=1
+	pcts=$(sed -n 's/^percent=//p' "$FAKE_STATE/progress.seen" | tr '\n' ' ')
+	for p in $pcts; do [ "$p" -ge "$prev" ] 2>/dev/null || ok=0; prev=$p; done
+	check "percent never goes backwards ($pcts)" [ "$ok" = 1 ]
+	check "percent stays 0..100" [ "$prev" -le 100 ]
+	# plain --exec: this process becomes the client, nothing is left to watch it, so done goes first
+	check "java saw state=done (written just before exec)" grep -qx 'state=done' "$FAKE_STATE/java.progress"
+	check "done is 100 percent" grep -qx 'percent=100' "$FAKE_STATE/java.progress"
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+# Board 2026-12-11: under the native launcher the loader exits before the JVM exists. The
+# window must not close on the loader's way out: it stays on "Starting RuneLite" and
+# watches the launcher (DEV_LOADER_WATCH_PID), which writes done once the client has a
+# window, or failed if the JVM cannot start.
+test_print_exec_keeps_the_window_open_and_watches_the_launcher() {
+	two_plugins
+	make_fake_java
+	local out="$T/exec.cmd" holder rc=0 c
+	sleep 300 &
+	holder=$!
+	DEV_LOADER_WATCH_PID=$holder bash "$LOADER" --plugins group-ironman,combat-vitals --fast --no-prompt \
+		--print-exec "$out" --dock-name "RuneLite Dev" </dev/null >"$T/loader.out" 2>&1 || rc=$?
+	check "loader exited 0" [ "$rc" = 0 ]
+	check "window started once" [ "$(wc -l < "$FAKE_STATE/progress.calls" | tr -d ' ')" = 1 ]
+	c=$(cat "$FAKE_STATE/progress.calls")
+	check "window watches the launcher pid, not the loader" bash -c '[[ "$1" == *" '"$holder"'" ]]' _ "$c"
+	check "state is NOT done: the client does not exist yet" [ "$(progress_field state)" = building ]
+	check "text says Starting RuneLite" [ "$(progress_field text)" = "Starting RuneLite" ]
+	check "bar is not full yet" [ "$(progress_field percent)" -lt 100 ]
+	check "the loader's exit wrote no failure" lacks "$(cat "$RL/dev-loader/progress")" "state=failed"
+	kill "$holder" 2>/dev/null
+	wait "$holder" 2>/dev/null
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+# a command file the loader cannot write: it falls back to `gradle run`, and the window
+# is then told done (the client starts now), not left on "Starting".
+test_print_exec_write_failure_falls_back_and_closes_the_window() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman --fast --no-prompt --print-exec "$T/no-such-dir/exec.cmd" </dev/null >"$T/out" 2>&1
+	check "fell back to gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "window told done" [ "$(progress_field state)" = done ]
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_window_never_in_terminal_mode() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman --fast --no-prompt </dev/null >/dev/null
+	check "plain terminal run: no window" [ ! -e "$FAKE_STATE/progress.calls" ]
+	check "plain terminal run: no status file" [ ! -e "$RL/dev-loader/progress" ]
+	loader --dry-run --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null
+	check "dry-run --exec: no window" [ ! -e "$FAKE_STATE/progress.calls" ]
+	check "dry-run --exec: no status file" [ ! -e "$RL/dev-loader/progress" ]
+}
+
+test_progress_flag_gives_window_without_exec() {
+	two_plugins
+	loader --plugins group-ironman --fast --no-prompt --progress </dev/null >/dev/null
+	wait_for 5 test -s "$FAKE_STATE/progress.calls"
+	check "window started" [ -s "$FAKE_STATE/progress.calls" ]
+	check "client still started by gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "window told it is done before gradle run" grep -qx 'state=done' "$RL/dev-loader/progress"
+}
+
+test_build_failure_shows_failing_plugin_and_log() {
+	two_plugins
+	make_fake_java
+	# the second plugin: the first is the host and is never built as a jar
+	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
+	local rc=0
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >"$T/out" 2>&1 || rc=$?
+	check "loader failed" [ "$rc" != 0 ]
+	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
+	check "window was started" [ -s "$FAKE_STATE/progress.calls" ]
+	check "state=failed" [ "$(progress_field state)" = failed ]
+	check "names the failing plugin" contains "$(progress_field text)" "Combat Vitals"
+	check "points at the app log" [ "$(progress_field log)" = "$RL/dev-loader/app.log" ]
+	check "terminal gets the log path" contains "$(cat "$T/out")" "dev-loader: log: $RL/dev-loader/app.log"
+}
+
+# A window that stays up on its own: the real window is one process, so the
+# fake replaces its own subshell with sleep and records that PID.
+fake_progress_java_hangs() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
+	bash -c 'echo $PPID' > "$FAKE_STATE/progress.pid"
+	exec sleep 120
+}
+
+# Board 2026-12-11: the failure window closes itself (20s; here 1s), and the loader
+# leaves no window process behind even if it never closes itself. Same under --print-exec.
+test_print_exec_failure_shows_failed_then_the_window_is_gone() {
+	two_plugins
+	make_fake_java
+	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
+	export -f fake_progress_java_hangs
+	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java_hangs
+	export DEV_LOADER_PROGRESS_FAIL_CLOSE=1
+	local rc=0 pid
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --print-exec "$T/exec.cmd" </dev/null >"$T/out" 2>&1 || rc=$?
+	unset DEV_LOADER_PROGRESS_FAIL_CLOSE
+	pid=$(cat "$FAKE_STATE/progress.pid" 2>/dev/null)
+	check "loader failed" [ "$rc" != 0 ]
+	check "no command was written" [ ! -s "$T/exec.cmd" ]
+	check "window shows failed with the plugin" bash -c '[ "$(sed -n "s/^state=//p" "$1")" = failed ] && grep -q "Combat Vitals" "$1"' _ "$RL/dev-loader/progress"
+	check "window told the fail-close seconds" bash -c '[[ "$(cat "$1")" =~ \ 1\ [0-9]+$ ]]' _ "$FAKE_STATE/progress.calls"
+	check "window process is up right after the failure" kill -0 "${pid:-0}"
+	check "window process is gone after the deadline (no window left behind)" wait_for 20 bash -c "! kill -0 '${pid:-0}' 2>/dev/null"
+	kill "${pid:-0}" 2>/dev/null
+	return 0
+}
+
+# The loader dying without a word (SIGKILL: no trap runs, nothing says failed). The window
+# is given the loader's pid, and a window like the real one closes when that pid is gone.
+fake_progress_java_watching() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
+	local watch=${*##* }
+	( while kill -0 "$watch" 2>/dev/null; do sleep 0.1; done; echo "closed: $watch" > "$FAKE_STATE/progress.closed" ) >/dev/null 2>&1 &
+}
+
+test_loader_killed_silently_leaves_no_window_process() {
+	two_plugins
+	make_fake_java
+	: > "$FAKE_STATE/jar-kill" # the fake build step kills the loader with SIGKILL
+	export -f fake_progress_java_watching
+	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java_watching
+	local rc=0
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --print-exec "$T/exec.cmd" </dev/null >"$T/out" 2>&1 || rc=$?
+	check "loader was killed" [ "$rc" != 0 ]
+	check "it never wrote failed (nobody said anything)" bash -c '! grep -qx "state=failed" "$1"' _ "$RL/dev-loader/progress"
+	check "window was started" [ -s "$FAKE_STATE/progress.calls" ]
+	check "window noticed the watched process is gone" wait_for 10 test -s "$FAKE_STATE/progress.closed"
+}
+
+test_progress_text_cannot_inject_lines() {
+	local f="$T/status"
+	# a plugin name is shown in the text: newlines in it must not add keys
+	DEV_LOADER_PROGRESS_FILE="$f" bash -c 'source "$1"; PROGRESS_ON=1; progress_set building 5 "$2"' x "$LOADER" $'Evil\nstate=done\r\nlog=/etc/passwd'
+	check "still exactly four lines" [ "$(wc -l < "$f" | tr -d ' ')" = 4 ]
+	check "state stayed building" [ "$(sed -n 's/^state=//p' "$f")" = building ]
+	check "log was not overridden" [ "$(sed -n 's/^log=//p' "$f")" != /etc/passwd ]
+	check "the name is still shown, on one line" grep -qx 'text=Evil state=done  log=/etc/passwd' "$f"
+}
+
 test_exec_without_flag_keeps_gradle_run() {
 	two_plugins
 	make_fake_java
@@ -853,80 +886,6 @@ test_exec_falls_back_to_gradle_run_when_resolve_fails() {
 	check "sideload folder restored by the normal path" bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
 }
 
-# Board 2026-12-11 (live test of 0cf7a9e): the exec'd client died with "Assertions are
-# not enabled, add '-ea' to your VM options". Gradle's output on his Mac had only the
-# default -D properties and run.enableAssertions=false, so the loader added nothing.
-# These tests look at the ACTUAL argv the fake java received (java.args, one argument
-# per line), not at a string in the script.
-test_exec_argv_has_ea_when_gradle_says_assertions_off() {
-	two_plugins
-	make_fake_java
-	: > "$FAKE_STATE/assert-off"
-	loader --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null
-	check "java got -ea although Gradle said assertions are off" [ "$(grep -c -- '^-ea$' "$FAKE_STATE/java.args")" = 1 ]
-	wait_for 15 test ! -e "$RL/dev-loader/pid"
-}
-
-test_exec_argv_when_gradle_lists_only_default_properties() {
-	two_plugins
-	make_fake_java
-	: > "$FAKE_STATE/bare-resolve" # the real resolve output from the Board's Mac
-	local out a="$FAKE_STATE/java.args"
-	out=$(loader --plugins group-ironman --fast --no-prompt --exec --dock-name "RuneLite Dev" </dev/null)
-	check "java ran" [ -s "$FAKE_STATE/java.pid" ]
-	check "-ea in the argv, once" [ "$(grep -c -- '^-ea$' "$a")" = 1 ]
-	check "-ea comes before the main class" bash -c 'awk "/^-ea\$/{e=NR} /^net.example.FakeMain\$/{m=NR} END{exit !(e && m && e<m)}" "$1"' _ "$a"
-	check "macOS add-exports in the argv" grep -qx -- '--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED' "$a"
-	check "JFR flag in the argv (perf is on)" grep -q -- '^-XX:StartFlightRecording=dumponexit=true,filename=' "$a"
-	check "dock name in the argv" grep -qx -- '-Xdock:name=RuneLite Dev' "$a"
-	check "Gradle's own -D properties kept" grep -qx -- '-Duser.language=en' "$a"
-	check "the log says each addition" contains "$out" "Exec: added -ea"
-	check "the log says what Gradle listed" contains "$out" "Resolved run command: 4 JVM args from Gradle's allJvmArgs, 0 from its explicit jvmArgs; run.enableAssertions=false"
-	wait_for 15 test ! -e "$RL/dev-loader/pid"
-}
-
-test_exec_argv_takes_the_run_tasks_explicit_jvm_args() {
-	two_plugins
-	make_fake_java
-	: > "$FAKE_STATE/bare-resolve"
-	printf '%s\n' 'DEVLOADER_JVMARG_EXPLICIT=-ea' 'DEVLOADER_JVMARG_EXPLICIT=-Xmx768m' \
-		'DEVLOADER_JVMARG_EXPLICIT=--add-exports' 'DEVLOADER_JVMARG_EXPLICIT=java.desktop/com.apple.eawt=ALL-UNNAMED' \
-		'DEVLOADER_JVMARG_EXPLICIT=-Dfile.encoding=UTF-8' > "$FAKE_STATE/explicit"
-	local out a="$FAKE_STATE/java.args"
-	out=$(loader --plugins group-ironman --fast --no-prompt --exec </dev/null)
-	check "explicit -ea reaches java, once" [ "$(grep -c -- '^-ea$' "$a")" = 1 ]
-	check "explicit -Xmx reaches java" grep -qx -- '-Xmx768m' "$a"
-	check "explicit add-exports (split form) reaches java" grep -qx -- '--add-exports' "$a"
-	check "the loader did not add a second add-exports" [ "$(grep -c 'com.apple.eawt' "$a")" = 1 ]
-	check "an argument Gradle already listed is not doubled" [ "$(grep -c -- '^-Dfile.encoding=UTF-8$' "$a")" = 1 ]
-	check "nothing needed adding for -ea" lacks "$out" "Exec: added -ea"
-	wait_for 15 test ! -e "$RL/dev-loader/pid"
-}
-
-test_exec_argv_honours_an_explicit_da_and_skips_exports_off_macos() {
-	two_plugins
-	make_fake_java
-	: > "$FAKE_STATE/bare-resolve"
-	printf '%s\n' 'DEVLOADER_JVMARG_EXPLICIT=-da' > "$FAKE_STATE/explicit"
-	DEV_LOADER_UNAME=Linux loader --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null
-	check "-da asked for by name: no -ea added" [ "$(grep -c -- '^-ea$' "$FAKE_STATE/java.args")" = 0 ]
-	check "not macOS: no add-exports" [ "$(grep -c 'com.apple.eawt' "$FAKE_STATE/java.args")" = 0 ]
-	wait_for 15 test ! -e "$RL/dev-loader/pid"
-}
-
-# The same decisions, called directly.
-test_exec_jvm_finish_unit() {
-	local out
-	out=$(fnx 'EXEC_JVM=(-Dx=1); EXEC_JVMX=(-ea -Dx=1 -Dy=2); PERF=0; DEV_LOADER_UNAME=Linux; exec_jvm_finish; printf "<%s>" "${EXEC_JVM[@]}"')
-	check "explicit args merged without duplicates, -ea kept" [ "$out" = "<-Dx=1><-ea><-Dy=2>" ]
-	out=$(fnx 'EXEC_JVM=(); EXEC_JVMX=(); PERF=0; DEV_LOADER_UNAME=Darwin; exec_jvm_finish; printf "<%s>" "${EXEC_JVM[@]}"' 2>&1)
-	check "empty in: -ea and the macOS export out" contains "$out" "<-ea><--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED>"
-	out=$(fnx 'EXEC_JVM=(); EXEC_JVMX=(); PERF=1; PERF_FILE="/x y/s.jfr"; DEV_LOADER_UNAME=Linux; exec_jvm_finish; printf "<%s>" "${EXEC_JVM[@]}"' 2>&1)
-	check "JFR file with a space is quoted for JFR's own parser" contains "$out" 'filename="/x y/s.jfr",settings=profile'
-	out=$(fnx 'EXEC_JVM=(-XX:StartFlightRecording=filename=a); EXEC_JVMX=(); PERF=1; PERF_FILE=/x.jfr; DEV_LOADER_UNAME=Linux; exec_jvm_finish; printf "<%s>" "${EXEC_JVM[@]}"' 2>&1)
-	check "JFR already listed: not added twice" [ "$(printf '%s' "$out" | grep -o 'StartFlightRecording' | wc -l | tr -d ' ')" = 1 ]
-}
-
 test_exec_keeps_jfr_args() {
 	two_plugins
 	make_fake_java
@@ -935,92 +894,6 @@ test_exec_keeps_jfr_args() {
 	if grep -q 'jfr-init.gradle' "$FAKE_STATE/gradle.log"; then
 		check "jfr flags reach java" grep -q 'StartFlightRecording' "$FAKE_STATE/java.args"
 	fi
-	wait_for 15 test ! -e "$RL/dev-loader/pid"
-}
-
-# Board 2026-12-11: Dev.app's exec'd client died with "Could not find or load main
-# class" though the .class file was on disk. Before exec the loader now opens the
-# class file itself and logs what it found; where the exec would fail it falls back
-# to `gradlew run` (the Gradle daemon starts the client) instead of dying silently.
-make_main_class_dir() { # make_main_class_dir <dir>: a classpath directory holding the fake main class
-	mkdir -p "$1/net/example"
-	printf 'cafebabe' > "$1/net/example/FakeMain.class"
-}
-
-test_exec_logs_readable_main_class_and_execs() {
-	two_plugins
-	make_fake_java
-	make_main_class_dir "$T/cp/classes"
-	printf '%s' "$T/cp/classes:/a/one.jar" > "$FAKE_STATE/cp"
-	local out
-	out=$(loader --plugins group-ironman --fast --no-prompt --exec </dev/null)
-	check "logged the check" contains "$out" "Exec check: 2 classpath entries (1 missing)"
-	check "says the class file is readable" contains "$out" "FakeMain.class: readable"
-	check "java started" [ -s "$FAKE_STATE/java.pid" ]
-	check "gradle run was not needed" [ "$(grep -c 'run --args' "$FAKE_STATE/gradle.log")" = 0 ]
-	wait_for 15 test ! -e "$RL/dev-loader/pid"
-}
-
-test_exec_unreadable_main_class_falls_back_to_gradle_run() {
-	two_plugins
-	make_fake_java
-	make_main_class_dir "$T/cp/classes"
-	chmod 000 "$T/cp/classes/net/example/FakeMain.class"
-	printf '%s' "$T/cp/classes" > "$FAKE_STATE/cp"
-	local out
-	out=$(loader --plugins group-ironman --fast --no-prompt --exec </dev/null 2>&1)
-	chmod 644 "$T/cp/classes/net/example/FakeMain.class"
-	check "logged UNREADABLE with the OS error" contains "$out" "UNREADABLE"
-	check "names the class file" contains "$out" "net/example/FakeMain.class"
-	check "tells where to allow access" contains "$out" "Files and Folders"
-	check "fell back to gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
-	check "java never started by exec" [ ! -e "$FAKE_STATE/java.pid" ]
-	check "normal cleanup ran" [ ! -e "$RL/dev-loader/pid" ]
-}
-
-test_exec_unbuilt_classpath_directory_falls_back_to_gradle_run() {
-	two_plugins
-	make_fake_java
-	printf '%s' "$T/cp/never-built-classes:/a/one.jar" > "$FAKE_STATE/cp"
-	local out
-	out=$(loader --plugins group-ironman --fast --no-prompt --exec </dev/null 2>&1)
-	check "logged NOT BUILT with the directory" contains "$out" "NOT BUILT (classpath directory missing: $T/cp/never-built-classes)"
-	check "fell back to gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
-	check "java never started by exec" [ ! -e "$FAKE_STATE/java.pid" ]
-}
-
-# The same check, called directly (no fake java needed).
-test_exec_classpath_check_unit() {
-	make_main_class_dir "$T/u/classes"
-	local out rc=0
-	out=$(fn exec_classpath_check "$T/u/classes:/a/one.jar" net.example.FakeMain 2>&1) || rc=$?
-	check "readable class passes" [ "$rc" = 0 ]
-	check "readable class is named in the log line" contains "$out" "net/example/FakeMain.class: readable"
-	chmod 000 "$T/u/classes/net/example/FakeMain.class"
-	rc=0
-	out=$(fn exec_classpath_check "$T/u/classes" net.example.FakeMain 2>&1) || rc=$?
-	chmod 644 "$T/u/classes/net/example/FakeMain.class"
-	check "unreadable class file fails the check" [ "$rc" != 0 ]
-	check "unreadable class file says UNREADABLE and why" contains "$out" "UNREADABLE ("
-	rc=0
-	out=$(fn exec_classpath_check "$T/u/not-built:/a/one.jar" net.example.FakeMain 2>&1) || rc=$?
-	check "missing classpath directory fails the check" [ "$rc" != 0 ]
-	check "missing directory is named" contains "$out" "NOT BUILT (classpath directory missing: $T/u/not-built)"
-	rc=0
-	out=$(fn exec_classpath_check "/a/one.jar:/b/two.jar" net.example.FakeMain 2>&1) || rc=$?
-	check "jars only: cannot tell, so the exec goes ahead" [ "$rc" = 0 ]
-	check "jars only: says so" contains "$out" "not in a directory entry"
-	rc=0
-	out=$(fn exec_classpath_check "$T/u/classes:/missing/dir/classes" net.example.FakeMain 2>&1) || rc=$?
-	check "class found, other dir missing: still passes (a stray dir is not fatal)" [ "$rc" = 0 ]
-	check "counts the missing entry" contains "$out" "2 classpath entries (1 missing)"
-}
-
-test_exec_missing_jar_alone_does_not_block_exec() {
-	two_plugins
-	make_fake_java
-	loader --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null 2>&1
-	check "jar-only classpath still execs" [ -s "$FAKE_STATE/java.pid" ]
 	wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
