@@ -13,6 +13,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOADER="$HERE/../scripts/dev-loader.sh"
+REAL_HOME=$HOME # each test swaps HOME for a temp one
 PASSED=0
 FAILED=0
 CURRENT=""
@@ -83,7 +84,7 @@ staypoint() { printf '\nTask %s: Fake task title\nmore detail\n' "$3"; }
 # sideload folder and profiles while the "client" is up, then runs
 # $FAKE_STATE/on-run if it exists (to simulate edits or a crash).
 fake_gradlew() {
-	local a
+	local a p
 	printf '%s %s\n' "$PWD" "$*" >> "$FAKE_STATE/gradle.log"
 	for a in "$@"; do
 		case "$a" in
@@ -93,7 +94,7 @@ fake_gradlew() {
 			printf 'Some gradle chatter\nDEVLOADER_JAVA=%s\nDEVLOADER_WD=%s\nDEVLOADER_MAIN=net.example.FakeMain\n' "$FAKE_STATE/fake-java" "$PWD"
 			printf 'DEVLOADER_CP=/a/one.jar:/b/two.jar\nDEVLOADER_JVMARG=-Xmx512m\nDEVLOADER_JVMARG=--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED\n'
 			# what the init scripts passed on the command line shows up as JVM args, like the real ones do
-			case "$*" in *-PdevLoaderDockName=*) printf 'DEVLOADER_JVMARG=-Xdock:name=%s\n' "${*##*-PdevLoaderDockName=}" ;; esac
+			for p in "$@"; do case "$p" in -PdevLoaderDockName=*) printf 'DEVLOADER_JVMARG=-Xdock:name=%s\n' "${p#-PdevLoaderDockName=}" ;; esac; done # per-arg: bash 3.2 applies ${*##..} to each param
 			case "$*" in *-PdevLoaderJfrFile=*) printf 'DEVLOADER_JVMARG=-XX:StartFlightRecording=filename=jfr-here\n' ;; esac
 			;;
 		run)
@@ -604,6 +605,7 @@ test_exec_client_replaces_the_loader_process() {
 	export -f fake_notify
 	export DEV_LOADER_NOTIFY=fake_notify
 	local pid rc=0
+	: > "$T/icon.icns" # the loader only adds -Xdock:icon when the file exists
 	bash "$LOADER" --plugins group-ironman,combat-vitals --fast --no-prompt --exec \
 		--dock-name "RuneLite Dev" --dock-icon "$T/icon.icns" </dev/null >"$T/loader.out" 2>&1 &
 	pid=$!
@@ -617,6 +619,9 @@ test_exec_client_replaces_the_loader_process() {
 	check "dock init passed to the resolve step" grep -q 'dock-name-init.gradle' "$FAKE_STATE/gradle.log"
 	local a="$FAKE_STATE/java.args"
 	check "jvm arg kept" grep -qx -- '-Xmx512m' "$a"
+	# The fake Gradle reports no -ea (as real Gradle does: it is enableAssertions,
+	# not a jvm arg). RuneLite's dev main dies without it, so java must get it.
+	check "java got -ea exactly once" [ "$(grep -cx -- '-ea' "$a")" = 1 ]
 	check "add-exports kept" grep -qx -- '--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED' "$a"
 	check "dock name present once" [ "$(grep -c -- '^-Xdock:name=RuneLite Dev$' "$a")" = 1 ]
 	check "dock icon present" grep -qx -- "-Xdock:icon=$T/icon.icns" "$a"
@@ -629,6 +634,35 @@ test_exec_client_replaces_the_loader_process() {
 	check "notified about the start" grep -q 'Starting RuneLite Dev' "$FAKE_STATE/notified"
 	# The EXIT trap died with the exec; the watcher must put everything back.
 	check "watcher restored the sideload folder" wait_for 15 bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
+	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_print_exec_writes_the_command_and_starts_no_java() {
+	two_plugins
+	make_fake_java
+	local out="$T/exec.cmd" holder rc=0
+	# Stands in for the app's native launcher: the process that will run the JVM.
+	sleep 300 &
+	holder=$!
+	DEV_LOADER_WATCH_PID=$holder bash "$LOADER" --plugins group-ironman,combat-vitals --fast --no-prompt \
+		--print-exec "$out" --dock-name "RuneLite Dev" </dev/null >"$T/loader.out" 2>&1 || rc=$?
+	check "loader exited 0" [ "$rc" = 0 ]
+	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
+	check "gradle run was never called" [ "$(grep -c 'run --args' "$FAKE_STATE/gradle.log")" = 0 ]
+	check "command file written" [ -s "$out" ]
+	local a="$T/exec.args"
+	tr '\0' '\n' < "$out" > "$a"
+	check "entry 1 is the client log" [ "$(sed -n 1p "$a")" = "$(ls "$DEV_LOADER_PERF_DIR"/client-*.log 2>/dev/null | tail -1)" ]
+	check "entry 3 is java" [ "$(sed -n 3p "$a")" = "$FAKE_STATE/fake-java" ]
+	check "-ea exactly once" [ "$(grep -cx -- '-ea' "$a")" = 1 ]
+	check "add-exports kept" grep -qx -- '--add-exports=java.desktop/com.apple.eawt=ALL-UNNAMED' "$a"
+	check "main class passed" grep -qx -- 'net.example.FakeMain' "$a"
+	check "client args passed" grep -qx -- '--developer-mode' "$a"
+	check "plugins still sideloaded" bash -c "ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
+	check "lock names the launcher, not the loader" [ "$(cat "$RL/dev-loader/pid")" = "$holder" ]
+	kill "$holder" 2>/dev/null
+	wait "$holder" 2>/dev/null
+	check "watcher restored after the launcher exited" wait_for 15 bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
 	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
@@ -852,6 +886,42 @@ test_perf_prunes_jfr_and_client_logs_to_newest_10() {
 	check "newer log kept (05)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000005.log" ]
 	check "newest old log kept (13)" [ -e "$DEV_LOADER_PERF_DIR/client-20261201-000013.log" ]
 	check "unrelated file untouched" [ -f "$DEV_LOADER_PERF_DIR/notes.txt" ]
+}
+
+# Real Gradle, not the fake: allJvmArgs leaves out the run task's own jvmArgs,
+# so the exec'd client lost --add-exports and died (IllegalAccessError on
+# OSXFullScreenAdapter). The print task must report them, pairs intact.
+test_print_run_init_reports_the_run_tasks_own_jvm_args() {
+	# The plugins' wrappers pin Gradle 8.10, where the bug shows; Gradle 9 does
+	# include jvmArgs in allJvmArgs, so a newer gradle on PATH would hide it.
+	local gradle_bin="${DEV_LOADER_TEST_GRADLE:-}" g
+	if [ -z "$gradle_bin" ]; then
+		for g in "$REAL_HOME"/.gradle/wrapper/dists/gradle-8.10-*/*/gradle-8.10/bin/gradle; do
+			[ -x "$g" ] && gradle_bin=$g && break
+		done
+	fi
+	if [ -z "$gradle_bin" ]; then
+		printf '    (skipped: no Gradle 8.10 wrapper distribution; set DEV_LOADER_TEST_GRADLE)\n'
+		return 0
+	fi
+	local p="$T/print-run-proj" out
+	mkdir -p "$p"
+	: > "$p/settings.gradle"
+	cat > "$p/build.gradle" <<'GRADLE'
+apply plugin: 'java'
+tasks.register('run', JavaExec) {
+	classpath = files()
+	mainClass = 'net.example.Main'
+	jvmArgs '-ea'
+	jvmArgs '--add-exports', 'java.desktop/com.apple.eawt=ALL-UNNAMED'
+}
+GRADLE
+	out=$(cd "$p" && "$gradle_bin" -q --offline devLoaderPrintRun --init-script "$HERE/../scripts/perf/print-run-command-init.gradle" 2>&1)
+	check "main class reported" contains "$out" "DEVLOADER_MAIN=net.example.Main"
+	check "-ea reported" contains "$out" "DEVLOADER_JVMARG=-ea"
+	check "--add-exports flag and value reported in order" contains "$out" "DEVLOADER_JVMARG=--add-exports
+DEVLOADER_JVMARG=java.desktop/com.apple.eawt=ALL-UNNAMED"
+	check "-ea reported once" [ "$(printf '%s\n' "$out" | grep -cx 'DEVLOADER_JVMARG=-ea')" = 1 ]
 }
 
 # ---------------------------------------------------------------------- run

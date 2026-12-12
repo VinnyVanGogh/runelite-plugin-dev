@@ -34,7 +34,18 @@ gradle.projectsEvaluated {
 				println "DEVLOADER_WD=${runTask.workingDir}"
 				println "DEVLOADER_MAIN=${runTask.mainClass.orNull}"
 				println "DEVLOADER_CP=${runTask.classpath.asPath}"
-				runTask.allJvmArgs.each { println "DEVLOADER_JVMARG=${it}" }
+				// allJvmArgs leaves out the task's own jvmArgs on current Gradle (seen on
+				// GIM: jvmArgs = [-ea, --add-exports, java.desktop/com.apple.eawt=ALL-UNNAMED],
+				// allJvmArgs = only the -D defaults). Without --add-exports the client dies
+				// with IllegalAccessError on OSXFullScreenAdapter. Append the task's own
+				// jvmArgs (as a block, so "--add-exports <value>" pairs stay together)
+				// unless allJvmArgs already has them.
+				def args = new ArrayList(runTask.allJvmArgs)
+				def own = runTask.jvmArgs ?: []
+				if (!args.containsAll(own)) {
+					args.addAll(own)
+				}
+				args.each { println "DEVLOADER_JVMARG=${it}" }
 			}
 		}
 	}
