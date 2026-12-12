@@ -23,9 +23,9 @@
 
 ## Overlays: no stock look (hard rule, Board 2026-12-10)
 
-- **Every overlay uses the plugin's own overlay style** (`OverlayTheme` from `--with overlay`, or GIM's `OverlayStyle`). Never ship RuneLite's stock look: no bare `PanelComponent` / `TitleComponent` / `LineComponent`, and no plain white `OverlayUtil.renderTextLocation(..., Color.WHITE)` text.
-- Framing the stock components with the plugin's style (GIM `OverlayStyle.frame`) is the accepted pattern. A class that uses a stock component must also use `OverlayStyle` or `OverlayTheme`.
-- `OverlayRulesTest` fails the build on a violation; `scripts/preflight.sh` warns on the same. Why: the Board: "None of it should be the stock panel component; it should all be using our overlays."
+- **Every overlay uses the plugin's own overlay style** (`OverlayTheme` from `--with overlay`, or GIM's `OverlayStyle`). Never ship RuneLite's stock look: no bare `OverlayPanel` / `PanelComponent` / `TitleComponent` / `LineComponent`, and no plain white `renderTextLocation` text (`Color.WHITE`, a static-imported `WHITE`, `new Color(255, 255, 255)`, or a variable set to one of those).
+- Framing the stock components with the plugin's style (GIM `OverlayStyle.frame`) is the accepted pattern. A class that uses a stock component (`OverlayPanel` included) must also call `OverlayStyle.x` or `OverlayTheme.x`; an import or a name in a string or comment does not count.
+- `OverlayRulesTest` fails the build on a violation and is the real gate; `scripts/preflight.sh` warns on the same early. White passed through a helper method is not caught by either: review it by eye. Why: the Board: "None of it should be the stock panel component; it should all be using our overlays."
 
 ## API Usage
 

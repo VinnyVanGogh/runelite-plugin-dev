@@ -138,6 +138,22 @@ violate_overlay "stock PanelComponent" '	net.runelite.client.ui.overlay.componen
 violate_overlay "white renderTextLocation" '	void draw(java.awt.Graphics2D g, net.runelite.api.Point p) { net.runelite.client.ui.overlay.OverlayUtil.renderTextLocation(g, p, "x", java.awt.Color.WHITE); }' fail
 violate_overlay "PanelComponent framed by OverlayTheme" '	net.runelite.client.ui.overlay.components.PanelComponent panel = new net.runelite.client.ui.overlay.components.PanelComponent();
 	void frame(java.awt.Graphics2D g) { OverlayTheme.panel(g, 10, 10); }' pass
+# OverlayPanel draws the stock look by itself; bare or "framed" only by a name in a string, it fails.
+violate_overlay "bare OverlayPanel" '	abstract static class Stock extends net.runelite.client.ui.overlay.OverlayPanel { }' fail
+violate_overlay "OverlayPanel naming the style in a string" '	abstract static class Stock extends net.runelite.client.ui.overlay.OverlayPanel { String s = "OverlayTheme.panel"; }' fail
+violate_overlay "OverlayPanel framed by OverlayTheme" '	abstract static class Framed extends net.runelite.client.ui.overlay.OverlayPanel { }
+	void frame(java.awt.Graphics2D g) { OverlayTheme.panel(g, 10, 10); }' pass
+# White text however it is spelled: call on another line, via a variable, new Color(255, 255, 255).
+violate_overlay "white renderTextLocation on a second line" '	void draw(java.awt.Graphics2D g, net.runelite.api.Point p) {
+		net.runelite.client.ui.overlay.OverlayUtil.renderTextLocation(g, p, "x",
+			java.awt.Color.WHITE);
+	}' fail
+violate_overlay "white renderTextLocation via a variable" '	void draw(java.awt.Graphics2D g, net.runelite.api.Point p) {
+		java.awt.Color c = java.awt.Color.WHITE;
+		net.runelite.client.ui.overlay.OverlayUtil.renderTextLocation(g, p, "x", c);
+	}' fail
+violate_overlay "white renderTextLocation via new Color" '	void draw(java.awt.Graphics2D g, net.runelite.api.Point p) { net.runelite.client.ui.overlay.OverlayUtil.renderTextLocation(g, p, "x", new java.awt.Color(255, 255, 255)); }' fail
+violate_overlay "coloured renderTextLocation" '	void draw(java.awt.Graphics2D g, net.runelite.api.Point p) { net.runelite.client.ui.overlay.OverlayUtil.renderTextLocation(g, p, "x", java.awt.Color.RED); }' pass
 
 printf '\n'
 if [ "$FAILURES" -gt 0 ]; then printf '%d failed\n' "$FAILURES"; exit 1; fi

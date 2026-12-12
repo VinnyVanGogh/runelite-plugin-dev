@@ -73,10 +73,13 @@ then sees one consistent moment rather than a mix of two.
 Every overlay draws through the plugin's own style: `OverlayTheme` from the
 `overlay` module, or an `OverlayStyle` like GIM's (`OverlayStyle.frame` wraps a
 stock component in our ground, edge and shadowed text, and is an accepted
-pattern). A bare `PanelComponent`, `TitleComponent` or `LineComponent`, or
-`OverlayUtil.renderTextLocation(..., Color.WHITE)`, is the stock RuneLite look
-and is not allowed (Board 2026-12-10). `OverlayRulesTest` fails the build and
-`scripts/preflight.sh` warns. Do not argue it down to "just a small overlay".
+pattern). A bare `OverlayPanel`, `PanelComponent`, `TitleComponent` or
+`LineComponent`, or white `renderTextLocation` text (`Color.WHITE`, a static
+`WHITE`, `new Color(255, 255, 255)`, or a variable set to one), is the stock
+RuneLite look and is not allowed (Board 2026-12-10). A class must call
+`OverlayStyle.x` / `OverlayTheme.x`, not just import or name it. `OverlayRulesTest`
+fails the build and is the real gate; `scripts/preflight.sh` warns early. Do not
+argue it down to "just a small overlay".
 
 ### Separate the arithmetic from the client
 
