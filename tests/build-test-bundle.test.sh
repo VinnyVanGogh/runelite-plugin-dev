@@ -222,6 +222,13 @@ t_no_build_refuses_fat_jar() {
 	check "fat jar refused" fails bash "$SCRIPT" v-10 --only $p --no-build --plugins-root "$ROOT" --out "$T/out"
 }
 
+t_no_build_refuses_eawt_jar() {
+	local p=quest-route-plugin
+	mkdir -p "$ROOT/$p/build/libs"
+	mkjar "$ROOT/$p/build/libs/$p-1.0.jar" com/example/P.class com/apple/eawt/FullScreenAdapter.class
+	check "com/apple/eawt refused" fails bash "$SCRIPT" v-13 --only $p --no-build --plugins-root "$ROOT" --out "$T/out"
+}
+
 t_no_build_refuses_macos_jar() {
 	local p=quest-route-plugin
 	mkdir -p "$ROOT/$p/build/libs"
@@ -241,7 +248,7 @@ for t in t_dry_run_lists_all_eight_with_commits t_requires_tag t_rejects_bad_tag
 	t_manifest_has_commit_and_repo t_dirty_tree_refused t_nonempty_out_refused \
 	t_launcher_pinned_with_crlf t_launcher_template_check t_real_runelite_untouched \
 	t_no_build_needs_existing_jar t_shadow_jar_ignored_and_not_built t_no_build_refuses_fat_jar \
-	t_no_build_refuses_macos_jar t_no_build_ignores_only_all_jar; do
+	t_no_build_refuses_eawt_jar t_no_build_refuses_macos_jar t_no_build_ignores_only_all_jar; do
 	it "$t"
 done
 

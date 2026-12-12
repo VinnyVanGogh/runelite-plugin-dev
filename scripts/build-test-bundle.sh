@@ -82,7 +82,7 @@ done
 check_thin_jar() {
 	local p=$1 jar=$2 listing
 	listing=$(unzip -Z1 "$jar" 2>/dev/null) || die "$p: cannot read $jar as a zip"
-	if printf '%s\n' "$listing" | grep -q -e '^net/runelite/client/' -e '^net/runelite/api/' -e '^okhttp3/' -e '^com/google/guava/' -e '^com/google/common/'; then
+	if printf '%s\n' "$listing" | grep -q -e '^net/runelite/client/' -e '^net/runelite/api/' -e '^okhttp3/' -e '^com/google/guava/' -e '^com/google/common/' -e '^com/apple/eawt/'; then
 		die "$p: $(basename "$jar") is a fat jar (bundles RuneLite or dependency classes); build the thin jar with ./gradlew jar"
 	fi
 	if printf '%s\n' "$listing" | grep -q -i -e '\.dylib$' -e '\.jnilib$' -e '^darwin/' -e '^macos/' -e '^osx/' -e 'mac-os' -e 'macosx'; then
