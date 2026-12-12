@@ -26,11 +26,13 @@ SHA-256 before RuneLite opens.
    ```
 
    - `--dry-run` lists the 8 plugins and their commits and builds nothing.
-   - `--no-build` reuses the `build/libs/*-all.jar` already on disk.
+   - `--no-build` reuses the thin `build/libs/*.jar` already on disk
+     (`*-all.jar` shadow jars are ignored).
    - `--only a-plugin,b-plugin` bundles a subset; `--out DIR` picks the staging
      folder (default `build/test-bundle/<tag>/`, which must be empty).
-   - It runs `./gradlew shadowJar` in each plugin and copies the jar as
-     `<plugin>.jar`.
+   - It runs `./gradlew jar` (thin jar, not `shadowJar`) in each plugin and
+     copies the jar as `<plugin>.jar`. It refuses a jar that bundles RuneLite
+     or dependency classes, or contains macOS natives (`.dylib`, `.jnilib`).
 3. Look in the staging folder: the jars, `SHA256SUMS`, `BUNDLE-MANIFEST.txt`
    (jar, full commit SHA, clean/dirty, origin URL) and `Run-TestBundle.cmd`,
    already pinned to the tag and to the hash of `SHA256SUMS`.
