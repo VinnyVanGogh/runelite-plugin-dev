@@ -64,6 +64,7 @@
 ## Resources & Assets
 
 - Load resources with `getResourceAsStream`, never `getResource`, even to check a resource exists: the plugin runs from inside a jar. `HubRulesTest` fails the build on `getResource(`.
+- **Tooltips wrap like a paragraph.** RuneLite shows a setting's description with no width, so a long one runs across the screen. Put a `<br>` at a word boundary every 50-60 characters in every `@ConfigItem`/`@ConfigSection`/`@PluginDescriptor` `description`, and build panel tooltips with `Tooltips.wrap(text)` (escapes `<`, `>`, `&`; never breaks a word). `HubRulesTest.tooltipsWrapLikeAParagraph` fails on a `description` or `setToolTipText` literal over 60 characters with no `<br>`.
 - **Only draw glyphs the RuneLite font has.** RuneLite renders all Swing text in the RuneScape font, which lacks emoji, gears, arrows and most symbols: they show as a broken box. `HubRulesTest.stringLiteralsOnlyUseGlyphsTheRuneLiteFontDraws` checks every string literal in `src/main` with `FontManager.getRunescapeFont().canDisplayUpTo` and fails naming the file, line and string. Use ASCII words or a bundled icon instead. A literal never shown in Swing may carry `// glyph-ok` on its line. Every plugin inherits this because the test ships in the template.
 
 - Optimize icon PNGs. Java loads images at full resolution in memory (`width × height × 4` bytes), so a seemingly small file can use significant memory.
