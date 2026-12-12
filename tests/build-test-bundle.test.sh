@@ -156,6 +156,9 @@ t_launcher_template_check() {
 	local cmd
 	cmd=$(cat "$LAUNCHER")
 	check "polyglot header" contains "$cmd" "<# : Run-TestBundle.cmd"
+	check "PS 5.1 safe overwrite helper" contains "$cmd" "function Move-Replace"
+	check "helper removes destination first" contains "$cmd" 'Remove-Item -LiteralPath $To -Force'
+	check "no raw Move-Item -Force" bash -c '! grep -q "Move-Item.*-Force" "$1"' _ "$LAUNCHER"
 	check "closing marker" contains "$cmd" "#>"
 	check "tag placeholder" contains "$cmd" "@@TAG@@"
 	check "sums placeholder" contains "$cmd" "@@SUMS_SHA256@@"
