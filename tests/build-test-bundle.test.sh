@@ -36,8 +36,8 @@ setup() {
 		(
 			cd "$ROOT/$p" || exit 1
 			git init -q .
-			# fake build: shadowJar writes a jar whose content names the plugin
-			printf '#!/bin/sh\nmkdir -p build/libs\nprintf "jar-of-%s" > build/libs/%s-1.0-all.jar\n' "$p" "$p" > gradlew
+			# fake build: `jar` writes a thin zip; any other task (shadowJar) fails
+			printf '#!/bin/sh\n[ "$2" = jar ] || exit 2\nset -e\nmkdir -p build/libs build/stage/com/example\nprintf "jar-of-%s" > build/stage/com/example/P.class\nrm -f build/libs/%s-1.0.jar\n(cd build/stage && zip -qr ../libs/%s-1.0.jar .)\n' "$p" "$p" "$p" > gradlew
 			chmod +x gradlew
 			printf 'build/\n' > .gitignore
 			git add . && git -c user.name=t -c user.email=t@example.invalid commit -q -m init
@@ -193,15 +193,55 @@ t_real_runelite_untouched() {
 t_no_build_needs_existing_jar() {
 	check "no jar fails" fails bash "$SCRIPT" v-8 --no-build --plugins-root "$ROOT" --out "$T/out"
 	rm -rf "$T/out"
-	for p in $PLUGINS; do mkdir -p "$ROOT/$p/build/libs"; printf 'old' > "$ROOT/$p/build/libs/$p-0.9-all.jar"; done
+	for p in $PLUGINS; do mkdir -p "$ROOT/$p/build/libs"; mkjar "$ROOT/$p/build/libs/$p-0.9.jar" com/example/P.class; done
 	check "existing jar ok" bash "$SCRIPT" v-8 --no-build --plugins-root "$ROOT" --out "$T/out"
+}
+
+# mkjar <jar> <entry>...: a real zip with the given empty entries
+mkjar() {
+	local jar=$1 d e; shift
+	d=$(mktemp -d "${TMPDIR:-/tmp}/mkjar.XXXXXX")
+	for e in "$@"; do mkdir -p "$d/$(dirname "$e")"; : > "$d/$e"; done
+	(cd "$d" && zip -qr "$jar" .)
+	rm -rf "$d"
+}
+
+t_shadow_jar_ignored_and_not_built() {
+	local p=quest-route-plugin
+	mkdir -p "$ROOT/$p/build/libs"
+	mkjar "$ROOT/$p/build/libs/$p-1.0-all.jar" net/runelite/client/RuneLite.class
+	check "thin build wins over stale -all" bash "$SCRIPT" v-9 --only $p --plugins-root "$ROOT" --out "$T/out"
+	check "manifest names thin jar" contains "$(cat "$T/out/BUNDLE-MANIFEST.txt")" "$p-1.0.jar"
+	check "no all jar in manifest" lacks "$(cat "$T/out/BUNDLE-MANIFEST.txt")" "-all.jar"
+}
+
+t_no_build_refuses_fat_jar() {
+	local p=quest-route-plugin
+	mkdir -p "$ROOT/$p/build/libs"
+	mkjar "$ROOT/$p/build/libs/$p-1.0.jar" com/example/P.class net/runelite/client/RuneLite.class
+	check "fat jar refused" fails bash "$SCRIPT" v-10 --only $p --no-build --plugins-root "$ROOT" --out "$T/out"
+}
+
+t_no_build_refuses_macos_jar() {
+	local p=quest-route-plugin
+	mkdir -p "$ROOT/$p/build/libs"
+	mkjar "$ROOT/$p/build/libs/$p-1.0.jar" com/example/P.class native/libfoo.dylib
+	check "macOS natives refused" fails bash "$SCRIPT" v-11 --only $p --no-build --plugins-root "$ROOT" --out "$T/out"
+}
+
+t_no_build_ignores_only_all_jar() {
+	local p=quest-route-plugin
+	mkdir -p "$ROOT/$p/build/libs"
+	mkjar "$ROOT/$p/build/libs/$p-1.0-all.jar" com/example/P.class
+	check "only -all jar is no jar" fails bash "$SCRIPT" v-12 --only $p --no-build --plugins-root "$ROOT" --out "$T/out"
 }
 
 for t in t_dry_run_lists_all_eight_with_commits t_requires_tag t_rejects_bad_tag \
 	t_missing_plugin_fails t_build_produces_bundle t_sums_verify_on_fake_jars \
 	t_manifest_has_commit_and_repo t_dirty_tree_refused t_nonempty_out_refused \
 	t_launcher_pinned_with_crlf t_launcher_template_check t_real_runelite_untouched \
-	t_no_build_needs_existing_jar; do
+	t_no_build_needs_existing_jar t_shadow_jar_ignored_and_not_built t_no_build_refuses_fat_jar \
+	t_no_build_refuses_macos_jar t_no_build_ignores_only_all_jar; do
 	it "$t"
 done
 

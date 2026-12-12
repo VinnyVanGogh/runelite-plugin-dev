@@ -77,6 +77,19 @@ for p in $PLUGINS; do
 	git -C "$d" rev-parse --verify HEAD >/dev/null 2>&1 || die "not a git repo with a commit: $d"
 done
 
+# Refuse a jar that would break a Windows tester: shadowed RuneLite/dependency
+# classes, or macOS natives. Needs unzip (ships with macOS).
+check_thin_jar() {
+	local p=$1 jar=$2 listing
+	listing=$(unzip -Z1 "$jar" 2>/dev/null) || die "$p: cannot read $jar as a zip"
+	if printf '%s\n' "$listing" | grep -q -e '^net/runelite/client/' -e '^net/runelite/api/' -e '^okhttp3/' -e '^com/google/guava/' -e '^com/google/common/'; then
+		die "$p: $(basename "$jar") is a fat jar (bundles RuneLite or dependency classes); build the thin jar with ./gradlew jar"
+	fi
+	if printf '%s\n' "$listing" | grep -q -i -e '\.dylib$' -e '\.jnilib$' -e '^darwin/' -e '^macos/' -e '^osx/' -e 'mac-os' -e 'macosx'; then
+		die "$p: $(basename "$jar") contains macOS natives; it will not run on Windows"
+	fi
+}
+
 remote_of() {
 	local url
 	url=$(git -C "$1" config --get remote.origin.url 2>/dev/null || true)
@@ -118,11 +131,14 @@ for p in $PLUGINS; do
 		[ -f "$d/gradlew" ] || die "$p has no gradlew"
 		printf 'Building %s ...\n' "$p"
 		# run through sh so a lost exec bit on the wrapper does not matter
-		(cd "$d" && sh ./gradlew --console=plain shadowJar) >&2 || die "build failed: $p"
+		# thin jar only: the tester's RuneLite supplies the client classes, and a
+		# shadow jar bundles them (and the build host's natives) into the plugin
+		(cd "$d" && sh ./gradlew --console=plain jar) >&2 || die "build failed: $p"
 	fi
-	# newest shadow jar the build left behind
-	jar=$(ls -t "$d"/build/libs/*-all.jar 2>/dev/null | head -n 1 || true)
-	[ -n "$jar" ] && [ -f "$jar" ] || die "$p: no build/libs/*-all.jar (build it, or drop --no-build)"
+	# newest thin jar the build left behind (never a shadow *-all.jar)
+	jar=$(ls -t "$d"/build/libs/*.jar 2>/dev/null | grep -v -e '-all\.jar$' -e '-sources\.jar$' -e '-javadoc\.jar$' | head -n 1 || true)
+	[ -n "$jar" ] && [ -f "$jar" ] || die "$p: no thin build/libs/*.jar (build it, or drop --no-build)"
+	check_thin_jar "$p" "$jar"
 	name="$p.jar"
 	cp "$jar" "$OUT_DIR/$name"
 	hash=$(sha256_of "$OUT_DIR/$name")
