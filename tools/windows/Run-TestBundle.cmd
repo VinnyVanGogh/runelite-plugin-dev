@@ -114,6 +114,33 @@ function Find-RuneLite {
     return $null
 }
 
+# RuneLite.exe starts the client through its launcher, and a client started by
+# the launcher ignores --developer-mode, so sideloaded-plugins would never load.
+# Start the client class directly instead: the JRE that ships with the install,
+# and the client jars the launcher already downloaded to .runelite\repository2.
+# This only reads those two places; nothing in them is changed.
+function Find-Java([string]$ExePath) {
+    $candidates = @()
+    if ($env:TB_JAVA) { $candidates += $env:TB_JAVA }
+    $installDir = Split-Path -Parent $ExePath
+    foreach ($rel in 'jre\bin\javaw.exe', 'jre\bin\java.exe') {
+        $candidates += (Join-Path $installDir $rel)
+    }
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
+function Find-ClientJars {
+    $repo = Join-Path (Join-Path $UserHome '.runelite') 'repository2'
+    $jars = @()
+    if (Test-Path -LiteralPath $repo -PathType Container) {
+        $jars = @(Get-ChildItem -LiteralPath $repo -Filter '*.jar' -File)
+    }
+    return [pscustomobject]@{ Dir = $repo; Count = $jars.Count }
+}
+
 try {
     if ($ReleaseTag -like '*@@*' -or $SumsSha256 -like '*@@*') {
         throw 'This is the unfilled template. Use the Run-TestBundle.cmd that scripts/build-test-bundle.sh puts in the release.'
@@ -165,12 +192,25 @@ try {
     Say '      All checksums verified.'
 
     Say '[4/4] Starting RuneLite in developer mode...'
+    $java = Find-Java $exe
+    if (-not $java) {
+        throw "RuneLite's bundled Java was not found next to $exe. Reinstall RuneLite from https://runelite.net, start it once, then run this again."
+    }
+    $client = Find-ClientJars
+    if ($client.Count -eq 0) {
+        throw "No RuneLite client files in $($client.Dir). Start RuneLite normally once (it downloads them), close it, then run this again."
+    }
+    Say "      Java   $java"
+    Say "      Client $($client.Count) jars in $($client.Dir)"
     Say '      If you also installed GIM Utilities from the Plugin Hub, turn one copy off'
     Say '      in the plugin list; two copies at once will fight over the same settings.'
     if ($env:TB_NO_LAUNCH -eq '1') {
         Say '      TB_NO_LAUNCH=1: not starting RuneLite.'
     } else {
-        Start-Process -FilePath $exe -ArgumentList '--developer-mode'
+        # Started directly (not through RuneLite.exe) so --developer-mode takes effect.
+        $classPath = (Join-Path $client.Dir '*')
+        $javaArgs = @('-Xmx768m', '-Xss2m', '-cp', "`"$classPath`"", 'net.runelite.client.RuneLite', '--developer-mode')
+        Start-Process -FilePath $java -ArgumentList $javaArgs
     }
     exit 0
 } catch {
