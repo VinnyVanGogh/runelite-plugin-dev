@@ -53,7 +53,14 @@ working, since each launcher is pinned to its own tag.
 2. Download `Run-TestBundle.cmd` from the release page and double-click it.
    If SmartScreen warns, choose More info, then Run anyway.
 3. It downloads only the jars that changed, verifies every checksum, then
-   starts RuneLite with `--developer-mode`.
+   starts the RuneLite client directly with `--developer-mode`. It does not
+   start `RuneLite.exe`: a client started by the RuneLite launcher ignores
+   `--developer-mode`, so `sideloaded-plugins` would never load. It runs the
+   JRE from the RuneLite install (`jre\bin\javaw.exe`) on the client jars in
+   `%USERPROFILE%\.runelite\repository2\`, which RuneLite fills the first time
+   it starts. Only those two places are read; nothing in them changes.
+   Jagex-account login may need the launcher's credentials; if the client
+   shows a login screen it cannot use, tell the developer.
 
 What it touches: only `%USERPROFILE%\.runelite\sideloaded-plugins\`. A jar
 that is replaced is kept as `<name>.jar.bak`. A jar whose hash already matches
