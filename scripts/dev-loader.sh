@@ -262,6 +262,12 @@ get_prop() { # get_prop <file> <key>: prints the value; fails when the key is ab
 }
 
 set_prop() { # set_prop <file> <key> <value>: rewrite that one line, atomically, keeping the file mode
+	# The Board's dragged sidebar order is never written, dropped, reordered or
+	# reset here (RUNELITE-817); scripts/sidebar-lock.sh is the only thing that
+	# touches these keys.
+	case "$2" in
+	runelite.sidebarOrder | runelite.sidebarSide | sidebarfavorites.*) return 1 ;;
+	esac
 	local tmp="$1.dev-loader.tmp"
 	cp -p "$1" "$tmp" || return 1
 	K=$2 V=$3 awk 'index($0, ENVIRON["K"] "=") == 1 { if (!done) print ENVIRON["K"] "=" ENVIRON["V"]; done = 1; next }

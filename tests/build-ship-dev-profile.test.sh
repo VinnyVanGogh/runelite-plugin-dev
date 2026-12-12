@@ -214,6 +214,26 @@ t_private_output() {
 	check "never created" [ ! -e /Users/Shared/ship-dev-test-never ]
 }
 
+# RUNELITE-817: the Board's dragged sidebar order rides through byte-for-byte,
+# from the Board export only, even when the base export has its own.
+t_sidebar_keys_carried_byte_for_byte() {
+	local order='runelite.sidebarOrder=net.runelite.client.plugins.config.Top,B\:1,  spaced'
+	local side='runelite.sidebarSide=RIGHT'
+	local fav='sidebarfavorites.favoritesV1={"version"\:2,"favorites"\:[{"i"\:1}]}'
+	printf '%s\n%s\n%s\n' "$order" "$side" "$fav" >> "$T/board.properties"
+	printf 'runelite.sidebarOrder=BASE-ORDER-SHOULD-LOSE\nrunelite.sidebarSide=LEFT\nsidebarfavorites.favoritesV1=BASE-FAV\n' >> "$T/base.properties"
+	run --board "$T/board.properties" --base "$T/base.properties"
+	check "exit 0" [ "$RC" = 0 ]
+	local f="$OUTD/ship-dev.properties"
+	check "order" has_line "$f" "$order"
+	check "side" has_line "$f" "$side"
+	check "favorites" has_line "$f" "$fav"
+	check "base order lost" no_line "$f" "runelite.sidebarOrder=BASE-ORDER-SHOULD-LOSE"
+	check "base side lost" no_line "$f" "runelite.sidebarSide=LEFT"
+	check "base favorites lost" no_line "$f" "sidebarfavorites.favoritesV1=BASE-FAV"
+	check "keys not listed as excluded" lacks "$OUTPUT" "[credential-or-identity-name] runelite.sidebar"
+}
+
 t_missing_plugin() {
 	rm -rf "$P/build-guard-plugin"
 	run --board "$T/board.properties"
@@ -242,7 +262,7 @@ t_bad_input() {
 
 for t in t_merge_precedence t_no_base_uses_board_for_the_rest t_exclusions t_override_applied \
 	t_all_our_plugins_on t_values_never_printed t_dry_run t_private_output t_missing_plugin \
-	t_override_target_missing_fails t_bad_input; do
+	t_override_target_missing_fails t_bad_input t_sidebar_keys_carried_byte_for_byte; do
 	it "$t"
 done
 

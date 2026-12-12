@@ -50,16 +50,16 @@ repo = sys.argv[1]
 sys.path.insert(0, os.path.join(repo, "tools"))
 import hub_ready
 keys, groups = hub_ready.config_keys(repo)
-assert "sidebarPosition" in keys, f"sidebarPosition missing from @ConfigGroup keys: {keys}"
+assert "sidebarPosition" not in keys, f"sidebarPosition must not be a @ConfigGroup key: {keys}"
 named = hub_ready.named_keys(open(os.path.join(repo, "README.md")).read(), groups)
-assert "sidebarPosition" in named, f"sidebarPosition missing from README.md keys: {named}"
+assert "sidebarPosition" not in named, f"sidebarPosition must not be in README.md: {named}"
 problems = hub_ready.check_config(repo)
 assert not problems, f"hub_ready config check failed: {problems}"
 PY
 then
-	ok "hub_ready config check verifies sidebarPosition in Config and README"
+	ok "hub_ready config check passes and there is no sidebarPosition setting"
 else
-	bad "hub_ready config check for sidebarPosition"
+	bad "hub_ready config check / sidebarPosition absent"
 fi
 
 if (cd "$PLUGIN" && python3 tools/tokens.py --check) >"$WORK/tokens.log" 2>&1; then

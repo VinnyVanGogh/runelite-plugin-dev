@@ -141,6 +141,15 @@ fi
 
 # Performance monitoring is dev-only (src/test). Shipped code may carry
 # PerfProbe, which is inert without a sink, and nothing that samples threads.
+# RuneLite saves the user's dragged sidebar order in their profile, so a
+# per-plugin "Sidebar position" setting only fights it (Board 2026-12-11).
+if out=$(hits 'keyName *= *"sidebarPosition"'); [ -n "$out" ]; then
+	fail "keyName \"sidebarPosition\" — drop it, RuneLite's drag order is the only sidebar control"
+	printf '%s\n' "$out" | sed 's/^/         /'
+else
+	pass "no sidebarPosition setting"
+fi
+
 if out=$(hits 'java\.lang\.management|ManagementFactory|ThreadMXBean'); [ -n "$out" ]; then
 	fail "java.lang.management in shipped code — thread/GC sampling belongs in src/test (PerfMonitor)"
 	printf '%s\n' "$out" | sed 's/^/         /'

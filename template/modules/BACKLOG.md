@@ -22,7 +22,7 @@ the module is *for* and what was deliberately left out.
 | `scenarios` (in **core**, every plugin) | GIM `src/test/.../scenarios/`, plus Paste JSON, saved scenarios and realistic built-ins; see `core/SCENARIOS.md` |
 
 | `report-bug` | new (RUNELITE-500): "Report a bug" settings switch, copy-ready Markdown report, opens Discord `#bug-reports`; no network from the plugin |
-| `panel` | new (RUNELITE-745): minimal `PluginPanel`, `SidebarButton` manager, `sidebarPosition` config item with live `NavigationButton` rebuild on `ConfigChanged`, README setting row and unit test |
+| `panel` | new (RUNELITE-745; setting removed in RUNELITE-817): minimal `PluginPanel` and `SidebarButton` manager with one fixed default priority. No `sidebarPosition` setting: RuneLite's drag order is the only control, and `HubRulesTest` + `preflight.sh` fail on that key |
 
 Not a module but always on: `template/perf/` (the performance kit, lesson 15),
 applied to every scaffold by `scripts/add-perf.sh`.

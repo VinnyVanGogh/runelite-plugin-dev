@@ -5,4 +5,4 @@
 			panel,
 			clientToolbar,
 			SwingUtilities::invokeLater);
-		sidebarButton.add(config.sidebarPosition());
+		sidebarButton.add();

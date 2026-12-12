@@ -7,23 +7,21 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.function.Consumer;
 import javax.imageio.ImageIO;
-import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.PluginPanel;
 import net.runelite.client.util.ImageUtil;
 
 /**
- * Manages the plugin's sidebar {@link NavigationButton} so its priority can be
- * updated live when {@link #CONFIG_KEY} changes without recreating the panel.
+ * Manages the plugin's sidebar {@link NavigationButton}. There is deliberately
+ * no "sidebar position" setting: RuneLite lets the user drag sidebar buttons
+ * into any order and saves that in their profile, so the plugin only supplies
+ * one fixed default priority.
  */
 final class __CLASS_PREFIX__SidebarButton
 {
-	/** Default sidebar position (lower numbers appear higher in the sidebar). */
+	/** The one fixed default priority (lower numbers sit higher until the user drags it). */
 	static final int DEFAULT_PRIORITY = 7;
-
-	/** Frozen config key name for the sidebar position setting. */
-	static final String CONFIG_KEY = "sidebarPosition";
 
 	private final String tooltip;
 	private final BufferedImage icon;
@@ -60,9 +58,9 @@ final class __CLASS_PREFIX__SidebarButton
 		this.dispatcher = dispatcher;
 	}
 
-	void add(int priority)
+	void add()
 	{
-		NavigationButton next = build(priority);
+		NavigationButton next = build(DEFAULT_PRIORITY);
 		dispatcher.accept(() ->
 		{
 			if (button != null)
@@ -72,30 +70,6 @@ final class __CLASS_PREFIX__SidebarButton
 			button = next;
 			addNav.accept(next);
 		});
-	}
-
-	void updatePriority(int priority)
-	{
-		dispatcher.accept(() ->
-		{
-			if (button == null || button.getPriority() == priority)
-			{
-				return;
-			}
-			removeNav.accept(button);
-			button = build(priority);
-			addNav.accept(button);
-		});
-	}
-
-	boolean onConfigChanged(ConfigChanged event, String group, int priority)
-	{
-		if (!group.equals(event.getGroup()) || !CONFIG_KEY.equals(event.getKey()))
-		{
-			return false;
-		}
-		updatePriority(priority);
-		return true;
 	}
 
 	void remove()

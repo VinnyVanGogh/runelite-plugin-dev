@@ -260,10 +260,29 @@ Not verified: whether Gradle's `run --args` replaces or appends to the args in
 ...`, plus `--debug` when requested), which is correct either way. Nothing here
 has been run against a live client yet: see the test plan in the PR.
 
+### The sidebar order is never touched
+
+RuneLite saves the sidebar order you drag in the active profile
+(`runelite.sidebarOrder`, `runelite.sidebarSide`, and Sidebar Favorites'
+`sidebarfavorites.*`). No plugin has a "Sidebar position" setting any more
+(lesson 20), so that drag order is the only control. The loader never writes,
+drops, reorders or resets those keys, and the ship-dev builder carries them
+through from your profile byte-for-byte. `scripts/sidebar-lock.sh` guards them:
+
+```sh
+scripts/sidebar-lock.sh save                # active profile -> ~/.runelite/dev-loader/sidebar-lock-<stamp>.properties
+scripts/sidebar-lock.sh restore [LOCK_FILE] # newest (or given) lock file -> active profile
+```
+
+`restore` refuses while a RuneLite client runs, does nothing when the profile
+already matches, prints only key names and what happened to each, and touches
+no other key. Tests: `tests/sidebar-lock.test.sh`.
+
 ### Tests
 
 ```sh
 bash tests/dev-loader.test.sh            # ONLY=test_name to run one, TRACE=file for bash -x
+bash tests/sidebar-lock.test.sh          # save / restore of the sidebar order
 bash tests/perf-summary.test.sh          # JFR summary + live streaming tests
 ```
 
