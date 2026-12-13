@@ -10,9 +10,10 @@ __DESCRIPTION__
 
 ## Settings
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| | | |
+| Key | Setting | Default | What it does |
+| --- | --- | --- | --- |
+| `__CONFIG_GROUP__.enabled` | Enabled | `true` | Turns the readout on and off without disabling the plugin |
+<!-- __INJECT_README_SETTINGS__ -->
 
 ## Limitations
 

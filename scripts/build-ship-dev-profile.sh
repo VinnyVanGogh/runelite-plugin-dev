@@ -232,6 +232,7 @@ BEGIN {
 }
 {
 	sub(/\r$/, "")
+	raw = $0
 	line = $0; sub(/^[ \t]+/, "", line)
 	if (line == "" || substr(line, 1, 1) == "#" || substr(line, 1, 1) == "!") next
 	e = keyend(line)
@@ -246,13 +247,18 @@ BEGIN {
 		if (!((r SUBSEP key) in xs)) { xs[r SUBSEP key] = 1; printf "X\t%s\t%s\n", r, key > rep }
 		next
 	}
-	if (FILENAME == bf && ours) { src = "board" }
+	# The dragged sidebar order is carried through from the Board export,
+	# byte-for-byte (the raw line, not a rebuilt key=value), never taken from
+	# the other player export and never reordered or dropped.
+	sidebar = (key == "runelite.sidebarOrder" || key == "runelite.sidebarSide" || grp == "sidebarfavorites") ? 1 : 0
+	if (sidebar) { if (FILENAME == bf) src = "board"; else next }
+	else if (FILENAME == bf && ours) { src = "board" }
 	else if (FILENAME == sf && !ours) { src = "base" }
 	else next
 	if (isen) val = "true"
 	if (src == "board" && (key in ov)) { val = ov[key]; ovseen[key] = 1 }
 	if (!(key in keep)) order[++n] = key
-	keep[key] = key "=" val; ksrc[key] = src; kgrp[key] = grp
+	keep[key] = sidebar ? raw : key "=" val; ksrc[key] = src; kgrp[key] = grp
 }
 END {
 	for (k in ov) if (!(k in keep) || !(k in ovseen)) {

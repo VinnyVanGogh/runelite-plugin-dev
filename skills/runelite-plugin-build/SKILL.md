@@ -23,7 +23,7 @@ took real time to get right and are invisible until they bite.
   --with overlay,stats
 ```
 
-Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`, `storage`. Each has a
+Modules: `overlay`, `http`, `pure-logic`, `inventory`, `stats`, `storage`, `report-bug`, `panel`. Each has a
 `MODULE.md` saying what it is for and what was deliberately left out. Planned
 modules and where their source lives are in `template/modules/BACKLOG.md` —
 **add to that file whenever a plugin needs something a second time.**
@@ -42,7 +42,9 @@ What the script does that matters:
 - ships `HubRulesTest`, which fails `./gradlew build` on `java.io.File`,
   `RUNELITE_DIR`, `getResource(`, reflection, subprocesses and class loading,
   and on any string literal the RuneLite font cannot draw (a broken-box glyph;
-  `// glyph-ok` on the line opts out a literal that is never displayed);
+  `// glyph-ok` on the line opts out a literal that is never displayed),
+  and on any config `description` or `setToolTipText` literal over 60 characters
+  with no `<br>` (use `Tooltips.wrap` for tooltips built in code);
 - ships `tools/tokens.py` (the Hub's automatic review skips plugins over 200k
   tokens) and `SETUP.md`, and gitignores agent files.
 
@@ -65,6 +67,19 @@ thing as a rule; this is why.
 
 Replace the snapshot wholesale, never mutate it. A reader on another thread
 then sees one consistent moment rather than a mix of two.
+
+### Overlays use our style, never the stock look (hard rule)
+
+Every overlay draws through the plugin's own style: `OverlayTheme` from the
+`overlay` module, or an `OverlayStyle` like GIM's (`OverlayStyle.frame` wraps a
+stock component in our ground, edge and shadowed text, and is an accepted
+pattern). A bare `OverlayPanel`, `PanelComponent`, `TitleComponent` or
+`LineComponent`, or white `renderTextLocation` text (`Color.WHITE`, a static
+`WHITE`, `new Color(255, 255, 255)`, or a variable set to one), is the stock
+RuneLite look and is not allowed (Board 2026-12-10). A class must call
+`OverlayStyle.x` / `OverlayTheme.x`, not just import or name it. `OverlayRulesTest`
+fails the build and is the real gate; `scripts/preflight.sh` warns early. Do not
+argue it down to "just a small overlay".
 
 ### Separate the arithmetic from the client
 

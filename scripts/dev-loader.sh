@@ -18,6 +18,20 @@
 #   scripts/dev-loader.sh --perf-summary [FILE]  summarize the latest (or given) .perf/*.jfr recording
 #   scripts/dev-loader.sh --no-test-set    skip the test-session plugin overrides
 #   scripts/dev-loader.sh --merge-all      test, rebase and squash-merge every open PR, no AI
+#   scripts/dev-loader.sh --no-prompt      never read stdin: skip the [c]/[m]/[Enter]/[q] menu and go on
+#   scripts/dev-loader.sh --dock-name NAME start the client JVM with -Xdock:name=NAME
+#   scripts/dev-loader.sh --dock-icon FILE start the client JVM with -Xdock:icon=FILE (--exec only)
+#   scripts/dev-loader.sh --exec           become the client: resolve the host plugin's `run` command
+#                                          (java, classpath, main class, JVM args) and `exec java`, so
+#                                          this process IS the client JVM (RuneLite Dev.app passes it).
+#                                          A detached watcher restores everything when the client exits.
+#                                          Falls back to `./gradlew run` with a warning if that fails.
+#   scripts/dev-loader.sh --print-exec FILE like --exec, but write the command to FILE instead of
+#                                          running it, then exit 0: NUL-separated client log, working
+#                                          dir, java, then the full argv. RuneLite Dev.app's native
+#                                          launcher reads it and starts the JVM in its own process
+#                                          (so the window belongs to the app). The watcher and lock
+#                                          follow DEV_LOADER_WATCH_PID (default: the parent process).
 #
 # --merge-all (also [m] at the unmerged-work prompt) works through every
 # plugin (or --plugins), oldest PR first. Skipped and listed, never merged:
@@ -103,6 +117,13 @@ PERF_KEEP="${DEV_LOADER_PERF_KEEP:-10}"
 PERF_SUMMARY_SCRIPT="${DEV_LOADER_PERF_SUMMARY:-$SCRIPT_DIR/perf-summary.sh}"
 JFR_INIT_SCRIPT="${DEV_LOADER_JFR_INIT:-$SCRIPT_DIR/perf/jfr-init.gradle}"
 JFR_LIVE_JAVA="$SCRIPT_DIR/perf/JfrLive.java"
+DOCK_INIT_SCRIPT="${DEV_LOADER_DOCK_INIT:-$SCRIPT_DIR/perf/dock-name-init.gradle}"
+DOCK_NAME=""
+DOCK_ICON=""
+EXEC_CLIENT=0
+PRINT_EXEC=""
+PRINT_RUN_INIT_SCRIPT="${DEV_LOADER_PRINT_RUN_INIT:-$SCRIPT_DIR/perf/print-run-command-init.gradle}"
+NO_PROMPT=0
 PERF_LIVE_INTERVAL="${DEV_LOADER_PERF_LIVE_INTERVAL:-60}"
 ASK="Give me status and what each one does, and plan what to do with them."
 TAB=$'\t'
@@ -165,7 +186,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,20s/^# \{0,1\}//p' "$0"
+	awk 'NR >= 3 { if ($0 == "#" && seen_opt) exit; if (/^#   /) seen_opt = 1; sub(/^# ?/, ""); print }' "$0"
 }
 
 parse_args() {
@@ -199,6 +220,26 @@ parse_args() {
 		--perf-summary=*) PERF_SUMMARY_MODE=1 PERF_SUMMARY_FILE=${1#*=} ;;
 		--restore) RESTORE=1 ;;
 		--merge-all) MERGE_ALL=1 ;;
+		--no-prompt) NO_PROMPT=1 ;;
+		--dock-name)
+			[ $# -ge 2 ] || die "--dock-name needs a name"
+			DOCK_NAME=$2
+			shift
+			;;
+		--dock-name=*) DOCK_NAME=${1#*=} ;;
+		--dock-icon)
+			[ $# -ge 2 ] || die "--dock-icon needs a file"
+			DOCK_ICON=$2
+			shift
+			;;
+		--dock-icon=*) DOCK_ICON=${1#*=} ;;
+		--exec) EXEC_CLIENT=1 ;;
+		--print-exec)
+			[ $# -ge 2 ] || die "--print-exec needs a file"
+			EXEC_CLIENT=1 PRINT_EXEC=$2
+			shift
+			;;
+		--print-exec=*) EXEC_CLIENT=1 PRINT_EXEC=${1#*=} ;;
 		-h | --help) usage; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
 		esac
@@ -233,6 +274,12 @@ get_prop() { # get_prop <file> <key>: prints the value; fails when the key is ab
 }
 
 set_prop() { # set_prop <file> <key> <value>: rewrite that one line, atomically, keeping the file mode
+	# The Board's dragged sidebar order is never written, dropped, reordered or
+	# reset here (RUNELITE-817); scripts/sidebar-lock.sh is the only thing that
+	# touches these keys.
+	case "$2" in
+	runelite.sidebarOrder | runelite.sidebarSide | sidebarfavorites.*) return 1 ;;
+	esac
 	local tmp="$1.dev-loader.tmp"
 	cp -p "$1" "$tmp" || return 1
 	K=$2 V=$3 awk 'index($0, ENVIRON["K"] "=") == 1 { if (!done) print ENVIRON["K"] "=" ENVIRON["V"]; done = 1; next }
@@ -897,6 +944,11 @@ warn_unmerged() {
 		printf '%s\n' "$REPORT"
 		return 0
 	fi
+	if [ "$NO_PROMPT" = 1 ]; then # RuneLite Dev.app has no terminal: never read stdin
+		printf '%s\n' "$REPORT"
+		say "--no-prompt: continuing without the unmerged-work menu."
+		return 0
+	fi
 	prompt_unmerged
 }
 
@@ -1492,6 +1544,112 @@ cmd_perf_summary() {
 	fi
 }
 
+# notify <text>: a macOS banner, only for --exec (RuneLite Dev.app has no
+# terminal, so a slow first build would look like a hang). Never fatal.
+notify() {
+	{ [ "$EXEC_CLIENT" = 1 ] && ! is_dry; } || return 0
+	if [ -n "${DEV_LOADER_NOTIFY:-}" ]; then
+		"$DEV_LOADER_NOTIFY" "$1" || true
+	else
+		osascript -e "display notification \"$1\" with title \"${DOCK_NAME:-RuneLite Dev}\"" >/dev/null 2>&1 || true
+	fi
+}
+
+# Detached watcher for --exec. The EXIT trap that normally puts everything back
+# dies with the exec, so a separate process waits for the client PID (the same
+# PID as this loader) to go away, then runs --restore and the perf summary.
+start_exec_watcher() {
+	nohup bash -c '
+		pid=$1 loader=$2 summary=$3 jfr=$4
+		while kill -0 "$pid" 2>/dev/null; do sleep 1; done
+		sleep 2
+		"$loader" --restore
+		if [ -n "$jfr" ] && [ -s "$jfr" ] && [ -x "$summary" ]; then "$summary" "$jfr"; fi
+	' _ "${1:-$$}" "$SCRIPT_DIR/dev-loader.sh" "$PERF_SUMMARY_SCRIPT" "${PERF_FILE:-}" \
+		>>"${CLIENT_LOG:-/dev/null}" 2>&1 </dev/null &
+	EXEC_WATCHER_PID=$!
+	disown "$EXEC_WATCHER_PID" 2>/dev/null || true
+}
+
+# exec_client <client args> <gradle run args...>: ask Gradle for the host
+# plugin's `run` command (the same init scripts, so JFR and -Xdock:name are in
+# the JVM args) and `exec java` with it. Returns only if that is not possible.
+exec_client() {
+	local cargs_str=$1 a n=0 rc=0 line out java="" wd="" main="" cp=""
+	shift
+	local -a resolve=(-q devLoaderPrintRun --init-script "$PRINT_RUN_INIT_SCRIPT") jvm=() cargs=()
+	[ -f "$PRINT_RUN_INIT_SCRIPT" ] || { warn "--exec: $PRINT_RUN_INIT_SCRIPT is missing; using ./gradlew run."; return 1; }
+	for a in "$@"; do # drop "run" and "--args=...": the print task takes the init scripts only
+		n=$((n + 1))
+		[ "$n" -gt 2 ] && resolve+=("$a")
+	done
+	out=$(run_gradle "${P_SRC[0]}" "${resolve[@]}") || rc=$?
+	while IFS= read -r line; do
+		case "$line" in
+		DEVLOADER_JAVA=*) java=${line#*=} ;;
+		DEVLOADER_WD=*) wd=${line#*=} ;;
+		DEVLOADER_MAIN=*) main=${line#*=} ;;
+		DEVLOADER_CP=*) cp=${line#*=} ;;
+		DEVLOADER_JVMARG=*) jvm+=("${line#*=}") ;;
+		esac
+	done <<< "$out"
+	if [ "$rc" -ne 0 ] || [ -z "$main" ] || [ "$main" = null ] || [ -z "$cp" ] || [ ! -x "$java" ]; then
+		warn "--exec: could not resolve the run command from Gradle (status $rc, main '${main}', classpath $([ -n "$cp" ] && echo set || echo empty), java '${java}'${java:+ $([ -x "$java" ] && echo executable || echo not executable)}); using ./gradlew run."
+		return 1
+	fi
+	# RuneLite's dev main (ExternalPluginManager.loadBuiltin) refuses to start
+	# without assertions: "Assertions are not enabled, add '-ea'". `gradlew run`
+	# gets it from the build, but Gradle reports it as JavaExec.enableAssertions,
+	# not in allJvmArgs, so the exec'd java must always add it.
+	local have_ea=0
+	for a in ${jvm[@]+"${jvm[@]}"}; do case "$a" in -ea | -enableassertions) have_ea=1 ;; esac; done
+	[ "$have_ea" = 1 ] || jvm=(-ea ${jvm[@]+"${jvm[@]}"})
+	[ -n "$DOCK_ICON" ] && [ -f "$DOCK_ICON" ] && jvm+=("-Xdock:icon=$DOCK_ICON")
+	if [ -n "$DOCK_NAME" ]; then
+		local have=0
+		for a in ${jvm[@]+"${jvm[@]}"}; do case "$a" in -Xdock:name=*) have=1 ;; esac; done
+		[ "$have" = 1 ] || jvm+=("-Xdock:name=$DOCK_NAME")
+	fi
+	read -r -a cargs <<< "$cargs_str"
+	[ -d "$wd" ] || wd=${P_SRC[0]}
+	cd "$wd" || { warn "--exec: cannot cd to $wd; using ./gradlew run."; return 1; }
+	notify "Starting ${DOCK_NAME:-RuneLite Dev}"
+	say "Exec: $java ${jvm[*]+${jvm[*]}} -cp <classpath> $main ${cargs[*]}"
+	trap - EXIT INT TERM
+	CLEANUP_ARMED=0
+	if [ -n "$PRINT_EXEC" ]; then
+		# The caller (the app's native launcher) runs the JVM in its own process,
+		# so the watcher and the "already running" lock follow that process.
+		local watch=${DEV_LOADER_WATCH_PID:-$PPID}
+		if { printf '%s\0' "${CLIENT_LOG:-}" "$wd" "$java" ${jvm[@]+"${jvm[@]}"} -cp "$cp" "$main" "${cargs[@]}"; } > "$PRINT_EXEC"; then
+			printf '%s\n' "$watch" > "$LOCK"
+			start_exec_watcher "$watch"
+			exit 0
+		fi
+		trap on_exit EXIT
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
+		CLEANUP_ARMED=1
+		warn "--print-exec: could not write $PRINT_EXEC; using ./gradlew run."
+		return 1
+	fi
+	start_exec_watcher
+	shopt -s execfail
+	if [ -n "$CLIENT_LOG" ]; then
+		exec "$java" ${jvm[@]+"${jvm[@]}"} -cp "$cp" "$main" "${cargs[@]}" > "$CLIENT_LOG" 2>&1
+	else
+		exec "$java" ${jvm[@]+"${jvm[@]}"} -cp "$cp" "$main" "${cargs[@]}"
+	fi
+	# exec failed: stop the watcher and take the normal path again.
+	kill "$EXEC_WATCHER_PID" 2>/dev/null || true
+	trap on_exit EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	CLEANUP_ARMED=1
+	warn "--exec: could not exec $java; using ./gradlew run."
+	return 1
+}
+
 launch() {
 	local args="--developer-mode" others="" i=1 rc=0
 	local -a gradle_args=()
@@ -1516,11 +1674,21 @@ launch() {
 	elif is_dry; then
 		say "  [dry-run] perf monitoring: off"
 	fi
+	if [ -n "$DOCK_NAME" ] && [ -f "$DOCK_INIT_SCRIPT" ]; then # also read by exec_client's resolve step
+		gradle_args+=(--init-script "$DOCK_INIT_SCRIPT" "-PdevLoaderDockName=$DOCK_NAME")
+	fi
 	[ -n "$CLIENT_LOG" ] && say "Client log: $CLIENT_LOG"
 	[ -f "$RL_DIR/credentials.properties" ] ||
 		say "Note: no Jagex launcher credentials file. Log in with the client's Jagex account panel, or see the README."
 	say "Launching the dev client from ${P_NAME[0]}${others:+ with ${others#, } sideloaded}. Close it to put everything back."
 	act "forget any earlier dev session" rm -f "$STATE_DIR/session"
+	if [ "$EXEC_CLIENT" = 1 ] && ! is_dry; then
+		if [ "$PERF_LIVE" = 1 ]; then
+			warn "--exec cannot run the live perf view (it needs this process to stay); using ./gradlew run."
+		else
+			exec_client "$args" "${gradle_args[@]}" # returns only when it could not exec
+		fi
+	fi
 	start_perf_live
 	if is_dry; then
 		if [ "$PERF" = 1 ]; then
@@ -1577,6 +1745,7 @@ main() {
 		arm_cleanup
 	fi
 	select_plugins
+	notify "Building ${#P_DIR[@]} plugins..."
 	for i in "${!P_DIR[@]}"; do sync_plugin "$i"; done
 	warn_unmerged
 	for i in "${!P_DIR[@]}"; do build_plugin "$i"; done

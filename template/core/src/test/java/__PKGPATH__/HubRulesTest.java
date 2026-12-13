@@ -84,6 +84,39 @@ public class HubRulesTest
 		assertTrue("Plugin Hub rule violations:\n  " + String.join("\n  ", violations), violations.isEmpty());
 	}
 
+	/**
+	 * RuneLite saves the user's dragged sidebar order in their profile; a per-plugin
+	 * "Sidebar position" setting fights it (Board 2026-12-11). The key is a string
+	 * literal, which the rules above strip, so this reads the raw source.
+	 */
+	private static final Pattern SIDEBAR_POSITION_KEY =
+		Pattern.compile("keyName\\s*=\\s*\"sidebarPosition\"");
+
+	@Test
+	public void noSidebarPositionSetting() throws IOException
+	{
+		List<String> violations = new ArrayList<>();
+		for (Path file : javaFiles())
+		{
+			String raw = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+			Matcher m = SIDEBAR_POSITION_KEY.matcher(raw);
+			while (m.find())
+			{
+				violations.add(file + ":" + lineOf(raw, m.start())
+					+ "  keyName \"sidebarPosition\": drop the setting, RuneLite's drag order is the only control");
+			}
+		}
+		assertTrue("Sidebar position setting found:\n  " + String.join("\n  ", violations), violations.isEmpty());
+	}
+
+	@Test
+	public void sidebarPositionCheckCatchesWhatItClaims()
+	{
+		assertTrue(SIDEBAR_POSITION_KEY.matcher("@ConfigItem(keyName = \"sidebarPosition\", name = \"x\")").find());
+		assertTrue(SIDEBAR_POSITION_KEY.matcher("keyName=\"sidebarPosition\"").find());
+		assertTrue(!SIDEBAR_POSITION_KEY.matcher("keyName = \"showOverlay\"").find());
+	}
+
 	/** The checker has to fire on what it is meant to catch, or its silence means nothing. */
 	@Test
 	public void rulesCatchWhatTheyClaim()
@@ -113,6 +146,149 @@ public class HubRulesTest
 			String code = stripCommentsAndStrings(line);
 			assertTrue("false positive: " + line, RULES.stream().noneMatch(r -> r.pattern.matcher(code).find()));
 		}
+	}
+
+	/** Longest run of text, in characters, a tooltip may show without a {@code <br>}. */
+	static final int MAX_TOOLTIP_LINE = 60;
+
+	private static final Pattern DESCRIPTION = Pattern.compile("\\bdescription\\s*=\\s*((?:\"(?:[^\"\\\\\n]|\\\\.)*\"\\s*\\+?\\s*)+)");
+	private static final Pattern STRING = Pattern.compile("\"((?:[^\"\\\\\n]|\\\\.)*)\"");
+
+	/**
+	 * RuneLite builds every setting tooltip as {@code "<html>" + name + ":<br>" +
+	 * description + "</html>"} with no width, so a long description shows on one
+	 * line across the screen (ConfigPanel.java:356; :221 for the plugin title and
+	 * :310 for sections). Put a {@code <br>} at a word boundary every 50-60
+	 * characters in each {@code description}, and build tooltips in code with
+	 * {@code Tooltips.wrap(...)}.
+	 */
+	@Test
+	public void tooltipsWrapLikeAParagraph() throws IOException
+	{
+		List<String> violations = new ArrayList<>();
+		for (Path file : javaFiles())
+		{
+			violations.addAll(longTooltips(file.toString(), new String(Files.readAllBytes(file), StandardCharsets.UTF_8)));
+		}
+		assertTrue("Tooltip text over " + MAX_TOOLTIP_LINE + " characters with no <br> (it shows on one line across the screen):\n  "
+			+ String.join("\n  ", violations), violations.isEmpty());
+	}
+
+	/** The wrap check has to fail on a 200-character description and pass on a wrapped one. */
+	@Test
+	public void wrapCheckCatchesWhatItClaims()
+	{
+		String twoHundred = "word ".repeat(40).trim();
+		assertTrue(twoHundred.length() >= 160);
+		String bad = "@ConfigItem(keyName = \"a\", description = \"" + twoHundred + "\")";
+		assertTrue("a long description must fail", longTooltips("F.java", bad).size() == 1);
+		assertTrue("a long concatenated description must fail",
+			longTooltips("F.java", "description = \"" + "word ".repeat(8) + "\" + \"" + "word ".repeat(8) + "\"").size() == 1);
+		assertTrue("a long setToolTipText literal must fail",
+			longTooltips("F.java", "label.setToolTipText(\"" + twoHundred + "\");").size() == 1);
+		assertTrue("a long literal with a trailing variable must fail",
+			longTooltips("F.java", "label.setToolTipText(\"" + twoHundred + "\" + name);").size() == 1);
+
+		String wrapped = String.join("<br>", "word word word word word word word word word word",
+			"word word word word word word word word word word");
+		assertTrue("a wrapped description must pass",
+			longTooltips("F.java", "description = \"" + wrapped + "\"").isEmpty());
+		assertTrue("Tooltips.wrap must pass",
+			longTooltips("F.java", "label.setToolTipText(Tooltips.wrap(\"" + twoHundred + "\"));").isEmpty());
+		assertTrue("a comment is not a tooltip",
+			longTooltips("F.java", "// description = \"" + twoHundred + "\"").isEmpty());
+		assertTrue("a variable tooltip has no literal to check",
+			longTooltips("F.java", "b.setToolTipText(tooltip);").isEmpty());
+	}
+
+	/** One {@code file:line  "text"} entry per description or tooltip literal in {@code src} with an over-long unwrapped run. */
+	static List<String> longTooltips(String name, String src)
+	{
+		String code = stripComments(src);
+		List<String> out = new ArrayList<>();
+		Matcher d = DESCRIPTION.matcher(code);
+		while (d.find())
+		{
+			check(name, code, d.start(), joinLiterals(d.group(1)), out);
+		}
+		Matcher t = Pattern.compile("\\bsetToolTipText\\s*\\(").matcher(code);
+		while (t.find())
+		{
+			String arg = argument(code, t.end());
+			if (!arg.contains("Tooltips.wrap("))
+			{
+				check(name, code, t.start(), joinLiterals(arg), out);
+			}
+		}
+		return out;
+	}
+
+	private static void check(String name, String code, int at, String text, List<String> out)
+	{
+		for (String run : text.split("(?i)<br\\s*/?>"))
+		{
+			String shown = run.replaceAll("<[^>]*>", "").trim();
+			if (shown.length() > MAX_TOOLTIP_LINE)
+			{
+				out.add(name + ":" + lineOf(code, at) + "  " + shown.length() + " characters with no <br>: \""
+					+ shown.substring(0, 40) + "...\"");
+				return;
+			}
+		}
+	}
+
+	/** Every string literal in {@code expr}, concatenated, as the compiler would see them. */
+	private static String joinLiterals(String expr)
+	{
+		StringBuilder sb = new StringBuilder();
+		Matcher m = STRING.matcher(expr);
+		while (m.find())
+		{
+			sb.append(m.group(1).replace("\\\"", "\"").replace("\\\\", "\\"));
+		}
+		return sb.toString();
+	}
+
+	/** The text from {@code from} up to the parenthesis that closes the call, string literals skipped over. */
+	private static String argument(String code, int from)
+	{
+		int depth = 1;
+		int i = from;
+		while (i < code.length() && depth > 0)
+		{
+			char c = code.charAt(i);
+			if (c == '"')
+			{
+				i = literalEnd(code, i, c);
+				continue;
+			}
+			depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+			i++;
+		}
+		return code.substring(from, Math.min(i, code.length()));
+	}
+
+	/** Blanks comments, keeping string literals and newlines. */
+	private static String stripComments(String src)
+	{
+		StringBuilder out = new StringBuilder(src.length());
+		int i = 0;
+		while (i < src.length())
+		{
+			int end = commentOrLiteralEnd(src, i);
+			if (end < 0 || src.charAt(i) == '"' || src.charAt(i) == '\'')
+			{
+				int to = end < 0 ? i + 1 : end;
+				out.append(src, i, to);
+				i = to;
+			}
+			else
+			{
+				blank(src, i, end, out);
+				i = end;
+			}
+		}
+		return out.toString();
 	}
 
 	/** Marker a line can carry when a non-RuneLite-font character in a literal is deliberate (never drawn in Swing). */

@@ -115,6 +115,24 @@ scripts/dev-loader.sh --perf-summary       # summarize the newest .perf/*.jfr re
 scripts/perf-summary.sh [path/to/file.jfr] # standalone summary command
 ```
 
+### RuneLite Dev.app
+
+A double-click app for the loader, so tools that can only be granted a real
+`.app` (Gemini Computer Use) can drive the dev client.
+
+```sh
+scripts/build-dev-app.sh        # builds ~/Applications/RuneLite Dev.app (sips + iconutil, no Xcode)
+open "$HOME/Applications/RuneLite Dev.app"
+```
+
+It runs `scripts/dev-loader.sh --all --fast --no-prompt --dock-name "RuneLite Dev"`
+from this repo's main checkout (rebuild the app if the repo moves) and writes
+everything to `~/.runelite/dev-loader/app.log`. A second launch while a loader
+session is live (`~/.runelite/dev-loader/pid`) raises the running client
+instead of starting another. `--no-prompt` (also usable by hand) skips the
+`[c]/[m]/[Enter]/[q]` menu and never reads stdin. Unsigned: no signing or
+notarization. Tests: `tests/dev-app.test.sh`.
+
 **Performance monitoring (Java Flight Recorder).** On by default: the loader
 passes `scripts/perf/jfr-init.gradle` to the host plugin's `./gradlew run` so
 the client JVM starts with `-XX:StartFlightRecording` (`settings=profile`,
@@ -256,10 +274,29 @@ Not verified: whether Gradle's `run --args` replaces or appends to the args in
 ...`, plus `--debug` when requested), which is correct either way. Nothing here
 has been run against a live client yet: see the test plan in the PR.
 
+### The sidebar order is never touched
+
+RuneLite saves the sidebar order you drag in the active profile
+(`runelite.sidebarOrder`, `runelite.sidebarSide`, and Sidebar Favorites'
+`sidebarfavorites.*`). No plugin has a "Sidebar position" setting any more
+(lesson 20), so that drag order is the only control. The loader never writes,
+drops, reorders or resets those keys, and the ship-dev builder carries them
+through from your profile byte-for-byte. `scripts/sidebar-lock.sh` guards them:
+
+```sh
+scripts/sidebar-lock.sh save                # active profile -> ~/.runelite/dev-loader/sidebar-lock-<stamp>.properties
+scripts/sidebar-lock.sh restore [LOCK_FILE] # newest (or given) lock file -> active profile
+```
+
+`restore` refuses while a RuneLite client runs, does nothing when the profile
+already matches, prints only key names and what happened to each, and touches
+no other key. Tests: `tests/sidebar-lock.test.sh`.
+
 ### Tests
 
 ```sh
 bash tests/dev-loader.test.sh            # ONLY=test_name to run one, TRACE=file for bash -x
+bash tests/sidebar-lock.test.sh          # save / restore of the sidebar order
 bash tests/perf-summary.test.sh          # JFR summary + live streaming tests
 ```
 
