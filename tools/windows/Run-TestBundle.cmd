@@ -67,6 +67,14 @@ function Test-Sha256([string]$Path, [string]$Expected) {
     try { Assert-Sha256 -Path $Path -Expected $Expected; return $true } catch { return $false }
 }
 
+# Windows PowerShell 5.1 can fail Move-Item -Force with "Cannot create a file
+# when that file already exists" when the destination exists (re-runs). Remove
+# the destination first, then move.
+function Move-Replace([string]$From, [string]$To) {
+    if (Test-Path -LiteralPath $To) { Remove-Item -LiteralPath $To -Force }
+    Move-Item -LiteralPath $From -Destination $To
+}
+
 # Download to a .part file, verify, then move into place. A bad file is deleted
 # and the launcher stops; nothing unverified is ever left under its real name.
 function Get-Verified([string]$Url, [string]$Dest, [string]$Expected) {
@@ -83,7 +91,7 @@ function Get-Verified([string]$Url, [string]$Dest, [string]$Expected) {
         Remove-Item -LiteralPath $part -Force
         throw
     }
-    Move-Item -LiteralPath $part -Destination $Dest -Force
+    Move-Replace $part $Dest
 }
 
 # BEGIN Read-Sums
@@ -183,7 +191,7 @@ try {
         } else {
             Say "      installed    $($e.Name)"
         }
-        Move-Item -LiteralPath $staged -Destination $target -Force
+        Move-Replace $staged $target
     }
     # Final check of everything on disk, before RuneLite is allowed to open.
     foreach ($e in $entries) {
