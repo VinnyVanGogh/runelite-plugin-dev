@@ -65,3 +65,6 @@ exit.
   start of the next `dev-loader.sh` run after a crash, every modified key is
   restored to its exact original value and every previously `ABSENT` key is
   deleted from the profile.
+- **In-session edits to overridden keys are overwritten on restore:** restore
+  puts every test-session key back to its pre-session value (or removes it if it
+  was absent), overwriting any changes made to those keys during the session.

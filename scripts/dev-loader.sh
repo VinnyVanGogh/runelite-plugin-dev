@@ -288,6 +288,9 @@ set_prop() { # set_prop <file> <key> <value>: rewrite that one line, atomically,
 }
 
 del_prop() { # del_prop <file> <key>: remove that key's line(s), atomically, keeping the file mode
+	case "$2" in
+	runelite.sidebarOrder | runelite.sidebarSide | sidebarfavorites.*) return 1 ;;
+	esac
 	local tmp="$1.dev-loader.tmp"
 	cp -p "$1" "$tmp" || return 1
 	if K=$2 awk 'index($0, ENVIRON["K"] "=") == 1 { next } { print }' "$1" > "$tmp"; then

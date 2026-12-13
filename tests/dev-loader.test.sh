@@ -1120,6 +1120,17 @@ test_no_test_set_leaves_profiles_untouched() {
 	check "no test-set state created" [ ! -e "$RL/dev-loader/test-set-state.tsv" ]
 }
 
+test_help_prints_merged_flags() {
+	local out
+	out=$(loader --help)
+	check "lists --no-test-set" contains "$out" "--no-test-set"
+	check "lists --no-prompt" contains "$out" "--no-prompt"
+	check "lists --dock-name" contains "$out" "--dock-name"
+	check "lists --exec" contains "$out" "--exec"
+	check "lists --print-exec" contains "$out" "--print-exec"
+	check "stops before prose paragraphs" lacks "$out" "works through every"
+}
+
 # Real Gradle, not the fake: allJvmArgs leaves out the run task's own jvmArgs,
 # so the exec'd client lost --add-exports and died (IllegalAccessError on
 # OSXFullScreenAdapter). The print task must report them, pairs intact.
