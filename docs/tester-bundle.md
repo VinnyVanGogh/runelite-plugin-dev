@@ -61,8 +61,20 @@ working, since each launcher is pinned to its own tag.
    JRE from the RuneLite install (`jre\bin\javaw.exe`) on the client jars in
    `%USERPROFILE%\.runelite\repository2\`, which RuneLite fills the first time
    it starts. Only those two places are read; nothing in them changes.
-   Jagex-account login may need the launcher's credentials; if the client
-   shows a login screen it cannot use, tell the developer.
+4. For Jagex-account sign-in (`Add Jagex Account`), `Run-TestBundle.cmd` checks
+   for `jagexauth.exe` / `JagexAuth*.exe` next to `RuneLite.exe` (and in
+   `bin\`), for `jagexauth*.jar` in `%USERPROFILE%\.runelite\repository2\`, or
+   for an explicit `TB_JAGEXAUTH` environment variable override. If an
+   executable is found, it passes `-Drunelite.jagexauth=<path>` before `-cp`
+   (RuneLite's `JagexAuthService` expects a filesystem path to the native
+   executable for that property, or `/net/runelite/jagexauth/JagexAuth-Win-<arch>.exe`
+   on the classpath from `jagexauth*.jar`). If not found, it still launches
+   cleanly and prints a note to add the account once in normal RuneLite first
+   if `Add Jagex Account` fails.
+5. Close RuneLite before running `Run-TestBundle.cmd` to update plugins. If a
+   jar in `sideloaded-plugins` is still open (for example, by a lingering
+   `javaw.exe`), the launcher catches the Windows file-lock error and tells the
+   tester to close RuneLite (or `javaw.exe` in Task Manager) and run it again.
 
 What it touches: only `%USERPROFILE%\.runelite\sideloaded-plugins\`. A jar
 that is replaced is kept as `<name>.jar.bak`. A jar whose hash already matches

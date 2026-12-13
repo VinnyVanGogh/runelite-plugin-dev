@@ -67,12 +67,38 @@ function Test-Sha256([string]$Path, [string]$Expected) {
     try { Assert-Sha256 -Path $Path -Expected $Expected; return $true } catch { return $false }
 }
 
+function Test-FileLockError($ErrorRecord) {
+    $ex = $ErrorRecord.Exception
+    while ($ex) {
+        if ($ex -is [System.Management.Automation.ActionPreferenceStopException] -and $ex.ErrorRecord -and $ex.ErrorRecord.Exception -ne $ex) {
+            $ex = $ex.ErrorRecord.Exception
+            continue
+        }
+        $code = $ex.HResult -band 0xFFFF
+        if ($ex -is [System.IO.IOException] -and ($code -eq 32 -or $code -eq 33 -or $ex.Message -match 'being used by another process|sharing violation')) {
+            return $true
+        }
+        if ($ex -is [System.UnauthorizedAccessException] -and (Get-Process -Name 'RuneLite', 'javaw' -ErrorAction SilentlyContinue)) {
+            return $true
+        }
+        $ex = $ex.InnerException
+    }
+    return $false
+}
+
 # Windows PowerShell 5.1 can fail Move-Item -Force with "Cannot create a file
 # when that file already exists" when the destination exists (re-runs). Remove
 # the destination first, then move.
 function Move-Replace([string]$From, [string]$To) {
-    if (Test-Path -LiteralPath $To) { Remove-Item -LiteralPath $To -Force }
-    Move-Item -LiteralPath $From -Destination $To
+    try {
+        if (Test-Path -LiteralPath $To) { Remove-Item -LiteralPath $To -Force }
+        Move-Item -LiteralPath $From -Destination $To
+    } catch {
+        if (Test-FileLockError $_) {
+            throw 'Close RuneLite first (a jar in sideloaded-plugins is still open). If no RuneLite window is visible, close javaw.exe in Task Manager and run this again.'
+        }
+        throw
+    }
 }
 
 # Download to a .part file, verify, then move into place. A bad file is deleted
@@ -149,6 +175,40 @@ function Find-ClientJars {
     return [pscustomobject]@{ Dir = $repo; Count = $jars.Count }
 }
 
+# RuneLite's JagexAuthService checks -Drunelite.jagexauth=<path> first (it must
+# be a filesystem path to the native executable, which RuneLite copies to a temp
+# file and runs with --prompt=login), and otherwise loads
+# /net/runelite/jagexauth/JagexAuth-Win-<arch>.exe from the classpath.
+function Find-JagexAuth([string]$ExePath) {
+    if ($env:TB_JAGEXAUTH -and (Test-Path -LiteralPath $env:TB_JAGEXAUTH -PathType Leaf)) {
+        $kind = if ($env:TB_JAGEXAUTH -like '*.jar') { 'jar' } else { 'exe' }
+        return [pscustomobject]@{ Kind = $kind; Path = $env:TB_JAGEXAUTH }
+    }
+    $installDir = Split-Path -Parent $ExePath
+    $exact = Join-Path $installDir 'jagexauth.exe'
+    if (Test-Path -LiteralPath $exact -PathType Leaf) {
+        return [pscustomobject]@{ Kind = 'exe'; Path = $exact }
+    }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'amd64' }
+    foreach ($d in @($installDir, (Join-Path $installDir 'bin'))) {
+        if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+        $found = @(Get-ChildItem -LiteralPath $d -Filter 'JagexAuth*.exe' -File)
+        if ($found.Count -gt 0) {
+            $pick = $found | Where-Object { $_.Name -like "*$arch*" } | Select-Object -First 1
+            if (-not $pick) { $pick = $found | Select-Object -First 1 }
+            return [pscustomobject]@{ Kind = 'exe'; Path = $pick.FullName }
+        }
+    }
+    $repo = Join-Path (Join-Path $UserHome '.runelite') 'repository2'
+    if (Test-Path -LiteralPath $repo -PathType Container) {
+        $jar = Get-ChildItem -LiteralPath $repo -Filter 'jagexauth*.jar' -File | Select-Object -First 1
+        if ($jar) {
+            return [pscustomobject]@{ Kind = 'jar'; Path = $jar.FullName }
+        }
+    }
+    return $null
+}
+
 try {
     if ($ReleaseTag -like '*@@*' -or $SumsSha256 -like '*@@*') {
         throw 'This is the unfilled template. Use the Run-TestBundle.cmd that scripts/build-test-bundle.sh puts in the release.'
@@ -185,13 +245,16 @@ try {
         }
         $staged = Join-Path $work $e.Name
         Get-Verified "$BaseUrl/$($e.Name)" $staged $e.Hash
-        if (Test-Path -LiteralPath $target -PathType Leaf) {
+        $existed = Test-Path -LiteralPath $target -PathType Leaf
+        if ($existed) {
             Copy-Item -LiteralPath $target -Destination "$target.bak" -Force
+        }
+        Move-Replace $staged $target
+        if ($existed) {
             Say "      updated      $($e.Name)  (old one kept as $($e.Name).bak)"
         } else {
             Say "      installed    $($e.Name)"
         }
-        Move-Replace $staged $target
     }
     # Final check of everything on disk, before RuneLite is allowed to open.
     foreach ($e in $entries) {
@@ -208,8 +271,16 @@ try {
     if ($client.Count -eq 0) {
         throw "No RuneLite client files in $($client.Dir). Start RuneLite normally once (it downloads them), close it, then run this again."
     }
+    $jagexAuth = Find-JagexAuth $exe
     Say "      Java   $java"
     Say "      Client $($client.Count) jars in $($client.Dir)"
+    if ($jagexAuth -and $jagexAuth.Kind -eq 'exe') {
+        Say "      Auth   $($jagexAuth.Path)"
+    } elseif ($jagexAuth -and $jagexAuth.Kind -eq 'jar') {
+        Say "      Auth   $($jagexAuth.Path) (classpath)"
+    } else {
+        Say '      Note: jagexauth.exe not found; if Add Jagex Account fails, add your account once in normal RuneLite first.'
+    }
     Say '      If you also installed GIM Utilities from the Plugin Hub, turn one copy off'
     Say '      in the plugin list; two copies at once will fight over the same settings.'
     if ($env:TB_NO_LAUNCH -eq '1') {
@@ -217,7 +288,13 @@ try {
     } else {
         # Started directly (not through RuneLite.exe) so --developer-mode takes effect.
         $classPath = (Join-Path $client.Dir '*')
-        $javaArgs = @('-ea', '-Xmx768m', '-Xss2m', '-cp', "`"$classPath`"", 'net.runelite.client.RuneLite', '--developer-mode')
+        $javaArgs = @('-ea', '-Xmx768m', '-Xss2m')
+        if ($jagexAuth -and $jagexAuth.Kind -eq 'exe') {
+            $javaArgs += "`"-Drunelite.jagexauth=$($jagexAuth.Path)`""
+        } elseif ($jagexAuth -and $jagexAuth.Kind -eq 'jar' -and (Split-Path -Parent $jagexAuth.Path) -ne $client.Dir) {
+            $classPath = "$classPath;$($jagexAuth.Path)"
+        }
+        $javaArgs += @('-cp', "`"$classPath`"", 'net.runelite.client.RuneLite', '--developer-mode')
         Start-Process -FilePath $java -ArgumentList $javaArgs
     }
     exit 0
