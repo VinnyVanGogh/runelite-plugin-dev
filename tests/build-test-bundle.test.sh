@@ -184,6 +184,23 @@ t_launcher_template_check() {
 	check "parens balance" test "$(printf '%s' "$cmd" | tr -cd '(' | wc -c)" = "$(printf '%s' "$cmd" | tr -cd ')' | wc -c)"
 }
 
+t_launcher_jagexauth_and_file_lock() {
+	local code auth_line cp_line
+	code=$(grep -v '^[[:space:]]*#' "$LAUNCHER" | grep -v '^[[:space:]]*rem ')
+	check "Find-JagexAuth helper" contains "$code" "function Find-JagexAuth"
+	check "TB_JAGEXAUTH override" contains "$code" '$env:TB_JAGEXAUTH'
+	check "checks jagexauth.exe" contains "$code" "jagexauth.exe"
+	check "checks JagexAuth*.exe" contains "$code" "JagexAuth*.exe"
+	check "checks repository2 jagexauth*.jar" contains "$code" "jagexauth*.jar"
+	check "passes -Drunelite.jagexauth=" contains "$code" '"-Drunelite.jagexauth='
+	auth_line=$(printf '%s\n' "$code" | grep -n -- '-Drunelite\.jagexauth=' | head -n 1 | cut -d: -f1)
+	cp_line=$(printf '%s\n' "$code" | grep -n -- "'-cp'" | head -n 1 | cut -d: -f1)
+	check "-Drunelite.jagexauth= before -cp" test -n "$auth_line" -a -n "$cp_line" -a "${auth_line:-999999}" -lt "${cp_line:-0}"
+	check "jagexauth missing note" contains "$code" "Note: jagexauth.exe not found; if Add Jagex Account fails, add your account once in normal RuneLite first."
+	check "catches IOException for file lock" contains "$code" "[System.IO.IOException]"
+	check "friendly close-RuneLite lock message" contains "$code" "Close RuneLite first (a jar in sideloaded-plugins is still open). If no RuneLite window is visible, close javaw.exe in Task Manager and run this again."
+}
+
 t_real_runelite_untouched() {
 	local before after
 	before=$(cat "$HOME/.runelite/settings.properties")
@@ -249,7 +266,7 @@ t_no_build_ignores_only_all_jar() {
 for t in t_dry_run_lists_all_eight_with_commits t_requires_tag t_rejects_bad_tag \
 	t_missing_plugin_fails t_build_produces_bundle t_sums_verify_on_fake_jars \
 	t_manifest_has_commit_and_repo t_dirty_tree_refused t_nonempty_out_refused \
-	t_launcher_pinned_with_crlf t_launcher_template_check t_real_runelite_untouched \
+	t_launcher_pinned_with_crlf t_launcher_template_check t_launcher_jagexauth_and_file_lock t_real_runelite_untouched \
 	t_no_build_needs_existing_jar t_shadow_jar_ignored_and_not_built t_no_build_refuses_fat_jar \
 	t_no_build_refuses_eawt_jar t_no_build_refuses_macos_jar t_no_build_ignores_only_all_jar; do
 	it "$t"
