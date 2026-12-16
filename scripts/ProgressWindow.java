@@ -9,10 +9,14 @@ import java.awt.Image;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -54,8 +58,8 @@ import javax.swing.UIManager;
  * Missing or unrecognized status gets five seconds to recover. Cancelling closes quietly.
  * building: the text and the bar. done: closes. failed: the text (the failing plugin) and a
  * "Show log" button that opens only the log argument supplied at launch. The window closes
- * after <fail-close seconds>. A fallback exec has no watcher. On handoff, briefly allow a
- * failed exec to replace the status before dismissing the panel without reporting success.
+ * after <fail-close seconds>. A native fallback holds the handoff file locked until exec
+ * succeeds or failure is published. An unlocked handoff dismisses the panel neutrally.
  * It also closes when the watched process (the last argument) is gone without ever saying failed
  * or done (killed), 60 seconds after the status first said "Starting ...", and 30 minutes after
  * it opened at all, so nothing can leave it up forever.
@@ -75,6 +79,7 @@ public class ProgressWindow {
 	static final class Status {
 		String state = "unavailable";
 		String launch = "";
+		boolean execPending;
 
 		boolean belongsTo(String expected) {
 			return "unavailable".equals(state) || expected.isEmpty() || launch.equals(expected);
@@ -121,8 +126,16 @@ public class ProgressWindow {
 
 	static Status read(Path file) {
 		try {
-			if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return new Status();
-			return parse(Files.readAllLines(file, StandardCharsets.UTF_8));
+			if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return new Status();
+			Status s = parse(Files.readAllLines(file, StandardCharsets.UTF_8));
+			if ("handoff".equals(s.state)) {
+				// A delayed exec may still fail. Never wait on the event thread.
+				try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+				     FileLock lock = channel.tryLock(0, Long.MAX_VALUE, true)) {
+					s.execPending = lock == null;
+				}
+			}
+			return s;
 		} catch (IOException | RuntimeException e) {
 			return new Status();
 		}
@@ -173,14 +186,14 @@ public class ProgressWindow {
 			} else if (++deadPolls >= DEAD_POLLS) {
 				return "the loader is gone";
 			}
-			if ("handoff".equals(s.state) && loaderAlive) {
+			if ("handoff".equals(s.state) && loaderAlive && !s.execPending) {
 				if (handoffAt < 0) {
 					handoffAt = now;
 				}
 				return now - handoffAt >= HANDOFF_MS ? "the launcher handed off to java" : null;
 			}
 			handoffAt = -1;
-			if (s.text.startsWith("Starting")) {
+			if (!s.execPending && s.text.startsWith("Starting")) {
 				if (startingAt == 0) {
 					startingAt = now;
 				}

@@ -28,7 +28,7 @@
  *     for the owner pid and layer;
  *   - state=failed if the process exits while still waiting for a window.
  * An unavailable or expired observer and the exec fallback report a neutral
- * handoff. A failed exec can still replace the handoff with a failure.
+ * handoff. During exec, a close-on-exec lock keeps that handoff pending.
  * Nothing is written when there is no status file, i.e. no window was started.
  */
 #include <CoreFoundation/CoreFoundation.h>
@@ -79,7 +79,7 @@ static char g_launch_id[37];
 
 /* Only replace an existing panel file. A failed write leaves the old state
  * readable and the terminal decision available for a later attempt. */
-static int progress_write(const char *state, const char *text) {
+static int progress_publish(const char *state, const char *text, FILE **pending) {
 	struct stat st;
 	char tmp[PATH_MAX];
 	if (!g_progress[0]) return 0;
@@ -108,12 +108,32 @@ static int progress_write(const char *state, const char *text) {
 		close(fd);
 	} else {
 		if (fprintf(f, "state=%s\npercent=100\ntext=%s\nlaunch=%s\n", state, text, g_launch_id) < 0) err = errno;
-		if (fclose(f) != 0 && !err) err = errno;
+		/* Before the handoff becomes visible, lock this specific inode.
+		 * The kernel releases it at exec. On failure, keep it locked until
+		 * we have published the error, even across a retry. */
+		if (!err && pending) {
+			struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+			if (fflush(f) != 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
+			    fcntl(fd, F_SETLK, &lock) < 0) err = errno;
+		}
+		if (err || !pending) {
+			if (fclose(f) != 0 && !err) err = errno;
+			f = NULL;
+		}
 	}
-	if (!err && rename(tmp, g_progress) == 0) return 1;
-	logmsg("cannot publish panel status", strerror(err ? err : errno));
+	if (!err && rename(tmp, g_progress) == 0) {
+		if (pending) *pending = f;
+		return 1;
+	}
+	if (!err) err = errno;
+	if (f) fclose(f);
+	logmsg("cannot publish panel status", strerror(err));
 	if (unlink(tmp) != 0) logmsg("cannot discard panel status", strerror(errno));
 	return 0;
+}
+
+static int progress_write(const char *state, const char *text) {
+	return progress_publish(state, text, NULL);
 }
 
 /* Handoff is not terminal. Retry it and any subsequent exec failure
@@ -228,10 +248,15 @@ static void start_window_watch(void) {
 
 /* A successful exec keeps the watched PID but replaces this program. */
 static int exec_java(char **args) {
-	progress_retry("handoff", "Starting RuneLite");
+	FILE *pending = NULL;
+	for (int attempt = 0; attempt < 3; attempt++) {
+		if (attempt) usleep(100000);
+		if (progress_publish("handoff", "Starting RuneLite", &pending)) break;
+	}
 	execv(args[0], args);
 	logmsg("exec java failed", strerror(errno));
 	progress_retry("failed", "Could not start the Java runtime.");
+	if (pending) fclose(pending);
 	return 1;
 }
 

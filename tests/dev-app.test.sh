@@ -169,6 +169,12 @@ test_native_window_publication_and_fallback() {
 		return 1
 	fi
 	check "terminal writer and exec fallback" "$T/check-progress" "$T"
+	if javac -d "$T" "$REPO/scripts/ProgressWindow.java" "$HERE/ExecHandoffTest.java"; then
+		check "delayed exec failure reaches the waiting reader" java -ea -Djava.awt.headless=true \
+			-cp "$T" ExecHandoffTest "$T/check-progress" "$T"
+	else
+		fail "$CURRENT: could not compile the headless handoff fixture"
+	fi
 	if compgen -G "$T/progress.*" >/dev/null; then fail "$CURRENT: orphaned panel temporary file"; fi
 }
 
@@ -248,7 +254,7 @@ test_app_reports_failed_host_after_resolution_failure() {
 	check "replacement has its own launch ID" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$old" "$next"
 	# The fake helper runs asynchronously after publication.
 	local poll
-	for poll in {1..30}; do
+	for ((poll = 0; poll < 30; poll++)); do
 		grep -Fqx "$next" "$FAKE_STATE/readers" 2>/dev/null && break
 		sleep 0.1
 	done

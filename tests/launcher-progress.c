@@ -58,7 +58,18 @@ static int controlled_close(FILE *f) {
 
 /* Exercise a missing thread and an exhausted observer without the desktop
  * or a minute-long wait. Keep the test's real race threads below. */
+static int delayed_exec;
+static int controlled_exec(const char *path, char *const argv[]) {
+	if (!delayed_exec) return execv(path, argv);
+	assert(putchar('x') == 'x' && fflush(stdout) == 0);
+	assert(getchar() == 'x');
+	if (delayed_exec == 2) return execv(path, argv);
+	errno = ENOENT;
+	return -1;
+}
+
 static void (*on_exit_callback)(void);
+#define execv controlled_exec
 #define atexit(fn) (on_exit_callback = (fn), 0)
 #define pthread_create(thread, attrs, fn, arg) ((void)(thread), (void)(attrs), (void)(fn), (void)(arg), EAGAIN)
 #define usleep(usec) ((void)(usec))
@@ -68,6 +79,7 @@ static void (*on_exit_callback)(void);
 #define CGWindowListCopyWindowInfo(options, id) visible_window()
 #include "../scripts/dev-app/launcher.c"
 #undef CGWindowListCopyWindowInfo
+#undef execv
 #undef usleep
 #undef pthread_create
 #undef atexit
@@ -178,10 +190,30 @@ static void exit_after_query(int absent, int unknown, const char *expected) {
 }
 
 int main(int argc, char **argv) {
-	assert(argc == 2 && chdir(argv[1]) == 0);
+	assert((argc == 2 || argc == 3) && chdir(argv[1]) == 0);
 	alarm(15); /* turn a stuck writer into a failed test */
 	strcpy(g_progress, "progress");
 	strcpy(g_launch_id, "fixture");
+	if (argc == 3) {
+		if (strcmp(argv[2], "replaced") == 0) {
+			/* The replacement process stays live while Java checks the lock. */
+			assert(putchar('y') == 'y' && fflush(stdout) == 0);
+			assert(getchar() == 'y');
+			return 0;
+		}
+		if (strcmp(argv[2], "success") == 0) {
+			delayed_exec = 2;
+			char *args[] = {argv[0], argv[1], "replaced", NULL};
+			return exec_java(args);
+		}
+		assert(strcmp(argv[2], "delay") == 0);
+		delayed_exec = 1;
+		reject_nth = 2; /* retry the first failure publication */
+		char *args[] = {"./missing-java", NULL};
+		int rc = exec_java(args);
+		assert(rename_attempts == 3);
+		return rc;
+	}
 	assert(!progress_write("done", "no panel"));
 	assert(access(g_progress, F_OK) != 0);
 	FILE *f = fopen(g_progress, "wx");
@@ -201,6 +233,14 @@ int main(int argc, char **argv) {
 	exit_after_query(1, 1, "state=handoff\n");
 	exit_after_query(1, 0, "state=failed\n");
 	exit_after_query(0, 0, "state=done\n");
+	/* The first empty observation must not outlive a subsequent query outage. */
+	hidden = 1;
+	assert(own_window_exists() == 0);
+	unavailable = 1;
+	assert(own_window_exists() == -1);
+	at_exit_report();
+	expect_state("state=handoff\n");
+	probes = hidden = unavailable = g_observed_absence = g_observation_ended = 0;
 	assert(progress_write("failed", "previous state"));
 	fail_close = 1;
 	report_terminal(1);

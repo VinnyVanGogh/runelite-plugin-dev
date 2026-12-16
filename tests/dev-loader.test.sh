@@ -844,6 +844,47 @@ test_progress_handoff_transfers_failure_exactly_once() {
 	done
 }
 
+test_progress_reaps_both_handoff_helpers() {
+	local changed
+	for changed in neither old new unknown; do
+		check "deadline checks both panel identities ($changed)" bash -c '
+			source "$1"; changed=$2
+			mkdir -p "$STATE_DIR"; PROGRESS=1; calls=0
+			progress_java() { printf dummy; }
+			progress_show() {
+				calls=$((calls + 1))
+				PROGRESS_PID=$((80000000 + calls))
+				PROGRESS_STARTED="start-$PROGRESS_PID"
+				[ "$changed" != unknown ] || PROGRESS_STARTED=""
+				printf "%s\n" "$PROGRESS_ID" >> "$FAKE_STATE/owners"
+			}
+			ps() {
+				case "$changed/$2" in
+					old/80000001|new/80000002) echo recycled ;;
+					*) echo "start-$2" ;;
+				esac
+			}
+			# Model a stuck reader and run its detached deadline synchronously.
+			kill() { printf "%s\n" "$1" >> "$FAKE_STATE/signals"; }
+			sleep() { :; }
+			disown() { wait "$1"; }
+			: > "$FAKE_STATE/signals"; : > "$FAKE_STATE/owners"
+			progress_start; progress_handoff
+			progress_fail "late failure" handoff
+			[ "$calls" -eq 2 ] || exit 1
+			id=$(sed -n "s/^launch=//p" "$PROGRESS_FILE")
+			[ "$(grep -Fxc "$id" "$FAKE_STATE/owners")" = 1 ] || exit 1
+			[ "$id" = "$(tail -1 "$FAKE_STATE/owners")" ] || exit 1
+			case "$changed" in
+				neither) printf "80000001\n80000002\n" ;;
+				old) echo 80000002 ;;
+				new) echo 80000001 ;;
+				unknown) : ;;
+			esac | diff -u - "$FAKE_STATE/signals"
+		' _ "$LOADER" "$changed"
+	done
+}
+
 test_progress_retry_uses_a_new_launch_and_log() {
 	check "retry and recycled terminal PID cannot reuse state or log" bash -c '
 		source "$1"; mkdir -p "$STATE_DIR"; PROGRESS=1
@@ -937,6 +978,31 @@ test_print_exec_failure_shows_failed_then_the_window_is_gone() {
 	check "window process is up right after the failure" kill -0 "$pid"
 	check "window process is gone after the deadline (no window left behind)" wait_for 20 progress_helper_gone "$pid"
 	return 0
+}
+
+# Two non-polling readers: the first cannot see the ownership transfer.
+# Only the real loader timer signals these short-lived test children.
+test_late_failure_retires_two_stalled_readers() {
+	local first second
+	bash -c '
+		source "$1"
+		stalled_reader() { exec sleep 45; }
+		PROGRESS=1
+		PROGRESS_FAIL_CLOSE=1
+		DEV_LOADER_PROGRESS_JAVA=stalled_reader
+		progress_start
+		printf "%s\n" "$PROGRESS_PID" > "$FAKE_STATE/first.pid"
+		progress_handoff
+		progress_fail "late failure" handoff
+		printf "%s\n" "$PROGRESS_PID" > "$FAKE_STATE/second.pid"
+	' _ "$LOADER" >/dev/null 2>&1
+	first=$(read_progress_pid "$FAKE_STATE/first.pid") || { fail "invalid first reader"; return 1; }
+	second=$(read_progress_pid "$FAKE_STATE/second.pid") || { fail "invalid replacement reader"; return 1; }
+	check "distinct test readers" [ "$first" != "$second" ]
+	check "first stalled reader is alive" kill -0 "$first"
+	check "second stalled reader is alive" kill -0 "$second"
+	check "original retired by deadline" wait_for 15 progress_helper_gone "$first"
+	check "replacement retired by deadline" wait_for 5 progress_helper_gone "$second"
 }
 
 # The loader dying without a word (SIGKILL: no trap runs, nothing says failed). The window

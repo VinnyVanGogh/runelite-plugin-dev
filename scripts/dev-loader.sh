@@ -1486,7 +1486,7 @@ progress_fail() {
 	# After handoff the original reader can be past its last poll even
 	# if its PID is still live. Transfer the failure to a new reader in
 	# the same atomic write. The first reader rejects this generation.
-	local replacement=""
+	local replacement="" prior_pid="" prior_started=""
 	if [ "${2:-}" = handoff ] && [ -n "$PROGRESS_PID" ]; then
 		if replacement=$(progress_java); then
 			PROGRESS_ID="$PROGRESS_ID-failure"
@@ -1495,16 +1495,24 @@ progress_fail() {
 		fi
 	fi
 	if progress_set failed 100 "$1"; then
-		if [ -n "$replacement" ]; then progress_show "$replacement"; fi
+		if [ -n "$replacement" ]; then
+			# A stalled reader may never see its generation retire.
+			prior_pid=$PROGRESS_PID
+			prior_started=${PROGRESS_STARTED:-}
+			progress_show "$replacement"
+		fi
 	else
 		warn "loading window could not display the failure: $1"
 	fi
 	PROGRESS_ON=0
 	printf 'dev-loader: log: %s\n' "$PROGRESS_LOG" >&2
 	local pid=${PROGRESS_PID:-} started=${PROGRESS_STARTED:-}
-	[ -n "$pid" ] || return 0
+	[ -n "$pid$prior_pid" ] || return 0
 	(
 		sleep $((PROGRESS_FAIL_CLOSE + 5))
+		if [ "$prior_pid" != "$pid" ] && progress_same_process "$prior_pid" "$prior_started"; then
+			kill "$prior_pid" 2>/dev/null || true
+		fi
 		progress_same_process "$pid" "$started" && kill "$pid" 2>/dev/null
 		exit 0
 	) >/dev/null 2>&1 </dev/null &
