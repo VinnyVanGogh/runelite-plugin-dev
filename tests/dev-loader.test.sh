@@ -86,9 +86,13 @@ staypoint() { printf '\nTask %s: Fake task title\nmore detail\n' "$3"; }
 fake_gradlew() {
 	local a p
 	printf '%s %s\n' "$PWD" "$*" >> "$FAKE_STATE/gradle.log"
+	# what the loading window would be showing right now
+	[ -f "$HOME/.runelite/dev-loader/progress" ] && cat "$HOME/.runelite/dev-loader/progress" >> "$FAKE_STATE/progress.seen"
 	for a in "$@"; do
 		case "$a" in
-		jar) mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
+		jar) [ -e "$FAKE_STATE/jar-kill" ] && kill -9 $$ # $$ is the loader, even in run_gradle's subshell
+			[ -e "$FAKE_STATE/jar-fail" ] && [[ "$PWD" == *"$(cat "$FAKE_STATE/jar-fail")" ]] && return 1
+			mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
 		devLoaderPrintRun) # --exec's resolve step: print what `run` would start
 			[ -e "$FAKE_STATE/resolve-fail" ] && return 1
 			printf 'Some gradle chatter\nDEVLOADER_JAVA=%s\nDEVLOADER_WD=%s\nDEVLOADER_MAIN=net.example.FakeMain\n' "$FAKE_STATE/fake-java" "$PWD"
@@ -108,9 +112,20 @@ fake_gradlew() {
 	return 0
 }
 
+# Stands in for the java that runs the loading window: records its args and the status
+# file it was started on. (The window itself is tests/progress-window.test.sh.)
+fake_progress_java() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
+	cp "$HOME/.runelite/dev-loader/progress" "$FAKE_STATE/progress.at-start" 2>/dev/null
+	return 0
+}
+
 make_fakes() {
 	export -f pgrep fzf gh pbcopy staypoint fake_gradlew
 	export DEV_LOADER_GRADLEW=fake_gradlew
+	# --exec, --print-exec and --progress open a loading window: never a real one from a test.
+	export -f fake_progress_java
+	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java
 }
 
 make_plugin() { # make_plugin <dir> <slug> <displayName>
@@ -613,6 +628,7 @@ make_fake_java() {
 		'pwd > "$FAKE_STATE/java.cwd"' \
 		'printf "%s\n" "$@" > "$FAKE_STATE/java.args"' \
 		'ls "$HOME/.runelite/sideloaded-plugins" > "$FAKE_STATE/java.sideloaded"' \
+		'cp "$HOME/.runelite/dev-loader/progress" "$FAKE_STATE/java.progress" 2>/dev/null' \
 		'[ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run"' \
 		'exit 0' > "$FAKE_STATE/fake-java"
 	chmod +x "$FAKE_STATE/fake-java"
@@ -692,6 +708,425 @@ test_print_exec_writes_the_command_and_starts_no_java() {
 	wait "$holder" 2>/dev/null
 	check "watcher restored after the launcher exited" wait_for 15 bash -c "! ls '$RL/sideloaded-plugins' | grep -q 'dev-loader--'"
 	check "watcher cleared the lock" wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+# ------------------------------------------------------ loading window
+
+progress_field() { sed -n "s/^$1=//p" "$HOME/.runelite/dev-loader/progress" | tail -n 1; }
+# the texts the window would have shown, in order, without repeats
+progress_texts() { sed -n 's/^text=//p' "$FAKE_STATE/progress.seen" | uniq; }
+
+test_window_started_in_exec_mode_with_status_file() {
+	two_plugins
+	make_fake_java
+	: > "$T/icon.icns"
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec --dock-name "RuneLite Dev" --dock-icon "$T/icon.icns" </dev/null >/dev/null
+	wait_for 5 test -s "$FAKE_STATE/progress.calls"
+	check "window java ran exactly once" [ "$(wc -l < "$FAKE_STATE/progress.calls" | tr -d ' ')" = 1 ]
+	local c
+	c=$(cat "$FAKE_STATE/progress.calls")
+	check "a real window, not headless" contains "$c" "-Djava.awt.headless=false"
+	check "no Dock icon of its own" contains "$c" "-Dapple.awt.UIElement=true"
+	check "runs the shipped window source" contains "$c" "scripts/ProgressWindow.java"
+	check "told the status file" contains "$c" "$RL/dev-loader/progress"
+	check "told the icon" contains "$c" "$T/icon.icns"
+	check "told the title" contains "$c" "RuneLite Dev"
+	check "told the log to open" contains "$c" "$RL/dev-loader/app.log"
+	check "told how long a failure stays up, then the pid to watch" bash -c '[[ "$1" =~ app\.log\ 20\ [0-9]+$ ]]' _ "$c"
+	check "status file existed before the window started" grep -q '^state=' "$FAKE_STATE/progress.at-start"
+	check "first line is the update step" grep -qx 'text=Updating plugins' "$FAKE_STATE/progress.at-start"
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_status_file_steps_in_order_and_handoff_before_exec() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >/dev/null
+	local texts
+	texts=$(progress_texts | tr '\n' '|')
+	# The first plugin is the host: `gradlew run` builds it, so only the others get a step.
+	check "build steps then start, in order" contains "$texts" "Building Combat Vitals (2 of 2)|Resolving the client's run command"
+	local pcts prev=-1 p ok=1
+	pcts=$(sed -n 's/^percent=//p' "$FAKE_STATE/progress.seen" | tr '\n' ' ')
+	for p in $pcts; do [ "$p" -ge "$prev" ] 2>/dev/null || ok=0; prev=$p; done
+	check "percent never goes backwards ($pcts)" [ "$ok" = 1 ]
+	check "percent stays 0..100" [ "$prev" -le 100 ]
+	# No window observer survives exec. Only publish a neutral handoff.
+	check "java saw handoff, not window detection" grep -qx 'state=handoff' "$FAKE_STATE/java.progress"
+	check "handoff is not a full bar" grep -qx 'percent=92' "$FAKE_STATE/java.progress"
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+# Board 2026-12-11: under the native launcher the loader exits before the JVM exists. The
+# window must not close on the loader's way out: it stays on "Starting RuneLite" and
+# watches the launcher (DEV_LOADER_WATCH_PID), which writes done once the client has a
+# window, or failed if the JVM cannot start.
+test_print_exec_keeps_the_window_open_and_watches_the_launcher() {
+	two_plugins
+	make_fake_java
+	local out="$T/exec.cmd" holder rc=0 c
+	sleep 300 &
+	holder=$!
+	DEV_LOADER_WATCH_PID=$holder bash "$LOADER" --plugins group-ironman,combat-vitals --fast --no-prompt \
+		--print-exec "$out" --dock-name "RuneLite Dev" </dev/null >"$T/loader.out" 2>&1 || rc=$?
+	check "loader exited 0" [ "$rc" = 0 ]
+	check "window started once" [ "$(wc -l < "$FAKE_STATE/progress.calls" | tr -d ' ')" = 1 ]
+	c=$(cat "$FAKE_STATE/progress.calls")
+	check "window watches the launcher pid, not the loader" bash -c '[[ "$1" == *" '"$holder"'" ]]' _ "$c"
+	check "state is NOT done: the client does not exist yet" [ "$(progress_field state)" = building ]
+	check "text says Starting RuneLite" [ "$(progress_field text)" = "Starting RuneLite" ]
+	check "bar is not full yet" [ "$(progress_field percent)" -lt 100 ]
+	check "the loader's exit wrote no failure" lacks "$(cat "$RL/dev-loader/progress")" "state=failed"
+	kill "$holder" 2>/dev/null
+	wait "$holder" 2>/dev/null
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+# A failed command write uses the Gradle fallback without claiming a window.
+test_print_exec_write_failure_falls_back_and_closes_the_window() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman --fast --no-prompt --print-exec "$T/no-such-dir/exec.cmd" </dev/null >"$T/out" 2>&1
+	check "fell back to gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "Gradle handoff stays neutral" [ "$(progress_field state)" = handoff ]
+	wait_for 15 test ! -e "$RL/dev-loader/pid"
+}
+
+test_window_never_in_terminal_mode() {
+	two_plugins
+	make_fake_java
+	loader --plugins group-ironman --fast --no-prompt </dev/null >/dev/null
+	check "plain terminal run: no window" [ ! -e "$FAKE_STATE/progress.calls" ]
+	check "plain terminal run: no status file" [ ! -e "$RL/dev-loader/progress" ]
+	loader --dry-run --plugins group-ironman --fast --no-prompt --exec </dev/null >/dev/null
+	check "dry-run --exec: no window" [ ! -e "$FAKE_STATE/progress.calls" ]
+	check "dry-run --exec: no status file" [ ! -e "$RL/dev-loader/progress" ]
+}
+
+test_progress_flag_gives_window_without_exec() {
+	two_plugins
+	loader --plugins group-ironman --fast --no-prompt --progress </dev/null >/dev/null
+	wait_for 5 test -s "$FAKE_STATE/progress.calls"
+	check "window started" [ -s "$FAKE_STATE/progress.calls" ]
+	check "client still started by gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "window handed off to Gradle" grep -qx 'state=handoff' "$RL/dev-loader/progress"
+	check "never claimed detection" lacks "$(cat "$FAKE_STATE/progress.seen")" "state=done"
+}
+
+test_build_failure_shows_failing_plugin_and_log() {
+	two_plugins
+	make_fake_java
+	# the second plugin: the first is the host and is never built as a jar
+	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
+	local rc=0
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >"$T/out" 2>&1 || rc=$?
+	check "loader failed" [ "$rc" != 0 ]
+	check "java never started" [ ! -e "$FAKE_STATE/java.pid" ]
+	check "window was started" [ -s "$FAKE_STATE/progress.calls" ]
+	check "state=failed" [ "$(progress_field state)" = failed ]
+	check "names the failing plugin" contains "$(progress_field text)" "Combat Vitals"
+	check "points at the app log" [ "$(progress_field log)" = "$RL/dev-loader/app.log" ]
+	check "fresh terminal log names this failure" grep -q "Combat Vitals: build failed" "$(progress_field log)"
+	check "terminal gets the log path" contains "$(cat "$T/out")" "dev-loader: log: $RL/dev-loader/app.log"
+}
+
+test_terminal_failure_keeps_prior_log_intact() {
+	two_plugins
+	local dir="$RL/dev-loader" rc=0
+	mkdir -p "$dir"
+	printf '%s\n' "previous app session" > "$dir/app.log"
+	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --progress </dev/null >"$T/out" 2>&1 || rc=$?
+	check "failed" [ "$rc" != 0 ]
+	check "old log untouched" grep -qx 'previous app session' "$dir/app.log"
+	check "fresh error visible from window" grep -q 'Combat Vitals: build failed' "$(progress_field log)"
+	check "window and status agree" grep -Fq "$(progress_field log)" "$FAKE_STATE/progress.calls"
+}
+
+test_progress_handoff_transfers_failure_exactly_once() {
+	# The original reader can exit between its last handoff read and
+	# observing failure. Model that gap, a dead PID and a recycled PID.
+	local old
+	for old in delayed dead reused; do
+		check "one failure owner with $old helper" bash -c '
+			source "$1"; mode=$2
+			mkdir -p "$STATE_DIR"; PROGRESS=1
+			progress_java() { printf dummy; }
+			progress_show() {
+				printf "%s|%s\n" "${PROGRESS_ID:-}" "$PROGRESS_LOG" >> "$FAKE_STATE/list.$mode"
+				PROGRESS_PID=12345678; PROGRESS_STARTED=original
+			}
+			kill() {
+				if [ "$1" != -0 ]; then echo unexpected > "$FAKE_STATE/signal"; return 1; fi
+				[ "$mode" != dead ]
+			}
+			ps() { [ "$mode" = delayed ] && echo original || echo different; }
+			progress_start; progress_handoff
+			before=$(sed -n "s/^launch=//p" "$PROGRESS_FILE")
+			progress_fail "build failure $mode" handoff
+			after=$(sed -n "s/^launch=//p" "$PROGRESS_FILE")
+			[ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ] || exit 1
+			[ "$(grep -Fxc "$after|$PROGRESS_LOG" "$FAKE_STATE/list.$mode")" = 1 ] || exit 1
+			[ "$(wc -l < "$FAKE_STATE/list.$mode")" -eq 2 ] && [ ! -e "$FAKE_STATE/signal" ]
+		' _ "$LOADER" "$old"
+	done
+}
+
+test_progress_reaps_both_handoff_helpers() {
+	local changed
+	for changed in neither old new unknown; do
+		check "deadline checks both panel identities ($changed)" bash -c '
+			source "$1"; changed=$2
+			mkdir -p "$STATE_DIR"; PROGRESS=1; calls=0
+			progress_java() { printf dummy; }
+			progress_show() {
+				calls=$((calls + 1))
+				PROGRESS_PID=$((80000000 + calls))
+				PROGRESS_STARTED="start-$PROGRESS_PID"
+				[ "$changed" != unknown ] || PROGRESS_STARTED=""
+				printf "%s\n" "$PROGRESS_ID" >> "$FAKE_STATE/owners"
+			}
+			ps() {
+				case "$changed/$2" in
+					old/80000001|new/80000002) echo recycled ;;
+					*) echo "start-$2" ;;
+				esac
+			}
+			# Model a stuck reader and run its detached deadline synchronously.
+			kill() { printf "%s\n" "$1" >> "$FAKE_STATE/signals"; }
+			sleep() { :; }
+			disown() { wait "$1"; }
+			: > "$FAKE_STATE/signals"; : > "$FAKE_STATE/owners"
+			progress_start; progress_handoff
+			progress_fail "late failure" handoff
+			[ "$calls" -eq 2 ] || exit 1
+			id=$(sed -n "s/^launch=//p" "$PROGRESS_FILE")
+			[ "$(grep -Fxc "$id" "$FAKE_STATE/owners")" = 1 ] || exit 1
+			[ "$id" = "$(tail -1 "$FAKE_STATE/owners")" ] || exit 1
+			case "$changed" in
+				neither) printf "80000001\n80000002\n" ;;
+				old) echo 80000002 ;;
+				new) echo 80000001 ;;
+				unknown) : ;;
+			esac | diff -u - "$FAKE_STATE/signals"
+		' _ "$LOADER" "$changed"
+	done
+}
+
+test_progress_retry_uses_a_new_launch_and_log() {
+	check "retry and recycled terminal PID cannot reuse state or log" bash -c '
+		source "$1"; mkdir -p "$STATE_DIR"; PROGRESS=1
+		progress_java() { printf dummy; }
+		progress_show() { :; }
+		printf "older app" > "$PROGRESS_LOG"
+		printf "older pid" > "$STATE_DIR/launch-$$.log"
+		progress_start; first=$PROGRESS_LOG
+		progress_fail "first failure"
+		id=$(sed -n "s/^launch=//p" "$PROGRESS_FILE")
+		progress_start
+		[ -n "$id" ] && ! grep -Fxq "launch=$id" "$PROGRESS_FILE" || exit 1
+		progress_fail "second failure"
+		[ "$first" != "$PROGRESS_LOG" ] && grep -q "first failure" "$first" &&
+			grep -q "second failure" "$PROGRESS_LOG" &&
+			grep -q "older pid" "$STATE_DIR/launch-$$.log" && grep -q "older app" "$STATE_DIR/app.log"
+	' _ "$LOADER"
+}
+
+test_progress_timer_requires_the_original_process() {
+	check "only match a confirmed PID and start time" bash -c '
+		source "$1"
+		ps() { printf "%s\n" "original start"; }
+		progress_same_process 12345 "original start" || exit 1
+		if progress_same_process 12345 "another start" || progress_same_process 0 "original start"; then exit 1; fi
+		ps() { return 1; }
+		if progress_same_process 12345 "" || progress_same_process 12345 "original start"; then exit 1; fi
+	' _ "$LOADER"
+}
+
+test_progress_and_native_handoff_are_in_help() {
+	local help
+	help=$(loader --help)
+	check "loading window option" contains "$help" "--progress"
+	check "native launcher option" contains "$help" "--print-exec FILE"
+	check "no implementation in help" lacks "$help" "set -uo pipefail"
+}
+
+# Accept a single, newline-terminated positive PID only. Never pass file
+# contents to a shell, or signal a process to clean up a failed test.
+read_progress_pid() {
+	local file=$1 pid
+	[ -f "$file" ] && IFS= read -r pid < "$file" || return 1
+	[[ $pid =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+	[ "$(wc -c < "$file")" -eq "$((${#pid} + 1))" ] || return 1
+	[ "$pid" -gt 1 ] && [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] || return 1
+	printf '%s\n' "$pid"
+}
+
+test_progress_pid_is_only_data() {
+	local file="$FAKE_STATE/progress.pid" value
+	if read_progress_pid "$file"; then fail "accepted missing PID"; fi
+	for value in '' 0 1 -1 02 "$$" "$PPID" 2147483648 '2; echo 3' "5' || :" $'42\n46' $'42\n'; do
+		printf '%s\n' "$value" > "$file"
+		if read_progress_pid "$file"; then fail "accepted invalid PID"; fi
+	done
+	printf '12345678\n' > "$file"
+	check "valid helper id" [ "$(read_progress_pid "$file")" = 12345678 ]
+}
+
+progress_helper_gone() { ! kill -0 "$1" 2>/dev/null; }
+
+# A stuck window records its PID then becomes sleep. It expires on its
+# own even when the loader is broken, well after the assertion deadline.
+fake_progress_java_hangs() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
+	bash -c 'echo $PPID' > "$FAKE_STATE/progress.pid"
+	exec sleep 40
+}
+
+# Board 2026-12-11: the failure window closes itself (20s; here 1s), and the loader
+# leaves no window process behind even if it never closes itself. Same under --print-exec.
+test_print_exec_failure_shows_failed_then_the_window_is_gone() {
+	two_plugins
+	make_fake_java
+	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
+	export -f fake_progress_java_hangs
+	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java_hangs
+	export DEV_LOADER_PROGRESS_FAIL_CLOSE=1
+	local rc=0 pid
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --print-exec "$T/exec.cmd" </dev/null >"$T/out" 2>&1 || rc=$?
+	unset DEV_LOADER_PROGRESS_FAIL_CLOSE
+	pid=$(read_progress_pid "$FAKE_STATE/progress.pid") || {
+		fail "$CURRENT: missing or invalid window PID"
+		return 1
+	}
+	check "loader failed" [ "$rc" != 0 ]
+	check "no command was written" [ ! -s "$T/exec.cmd" ]
+	check "window shows failed with the plugin" bash -c '[ "$(sed -n "s/^state=//p" "$1")" = failed ] && grep -q "Combat Vitals" "$1"' _ "$RL/dev-loader/progress"
+	check "window told the fail-close seconds" bash -c '[[ "$(cat "$1")" =~ \ 1\ [0-9]+$ ]]' _ "$FAKE_STATE/progress.calls"
+	check "window process is up right after the failure" kill -0 "$pid"
+	check "window process is gone after the deadline (no window left behind)" wait_for 20 progress_helper_gone "$pid"
+	return 0
+}
+
+# Two non-polling readers: the first cannot see the ownership transfer.
+# Only the real loader timer signals these short-lived test children.
+test_late_failure_retires_two_stalled_readers() {
+	local first second
+	bash -c '
+		source "$1"
+		stalled_reader() { exec sleep 45; }
+		PROGRESS=1
+		PROGRESS_FAIL_CLOSE=1
+		DEV_LOADER_PROGRESS_JAVA=stalled_reader
+		progress_start
+		printf "%s\n" "$PROGRESS_PID" > "$FAKE_STATE/first.pid"
+		progress_handoff
+		progress_fail "late failure" handoff
+		printf "%s\n" "$PROGRESS_PID" > "$FAKE_STATE/second.pid"
+	' _ "$LOADER" >/dev/null 2>&1
+	first=$(read_progress_pid "$FAKE_STATE/first.pid") || { fail "invalid first reader"; return 1; }
+	second=$(read_progress_pid "$FAKE_STATE/second.pid") || { fail "invalid replacement reader"; return 1; }
+	check "distinct test readers" [ "$first" != "$second" ]
+	check "first stalled reader is alive" kill -0 "$first"
+	check "second stalled reader is alive" kill -0 "$second"
+	check "original retired by deadline" wait_for 15 progress_helper_gone "$first"
+	check "replacement retired by deadline" wait_for 5 progress_helper_gone "$second"
+}
+
+# The loader dying without a word (SIGKILL: no trap runs, nothing says failed). The window
+# is given the loader's pid, and a window like the real one closes when that pid is gone.
+fake_progress_java_watching() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
+	local watch=${*##* }
+	( while kill -0 "$watch" 2>/dev/null; do sleep 0.1; done; echo "closed: $watch" > "$FAKE_STATE/progress.closed" ) >/dev/null 2>&1 &
+}
+
+test_loader_killed_silently_leaves_no_window_process() {
+	two_plugins
+	make_fake_java
+	: > "$FAKE_STATE/jar-kill" # the fake build step kills the loader with SIGKILL
+	export -f fake_progress_java_watching
+	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java_watching
+	local rc=0
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --print-exec "$T/exec.cmd" </dev/null >"$T/out" 2>&1 || rc=$?
+	check "loader was killed" [ "$rc" != 0 ]
+	check "it never wrote failed (nobody said anything)" bash -c '! grep -qx "state=failed" "$1"' _ "$RL/dev-loader/progress"
+	check "window was started" [ -s "$FAKE_STATE/progress.calls" ]
+	check "window noticed the watched process is gone" wait_for 10 test -s "$FAKE_STATE/progress.closed"
+}
+
+test_progress_skips_stale_or_unwritable_start() {
+	local f="$RL/dev-loader/progress" out
+	mkdir -p "$RL/dev-loader"
+	printf 'state=done\n' > "$f"
+	out=$(bash -c '
+		source "$1"
+		PROGRESS=1
+		mv() { echo reject >>"$FAKE_STATE/rejected"; return 1; }
+		progress_start
+		[ "$PROGRESS_ON" = 0 ] && [ -z "$PROGRESS_PID" ]
+	' _ "$LOADER" 2>&1) || fail "$CURRENT: started a window on stale done"
+	check "bounded replacement attempts" [ "$(wc -l < "$FAKE_STATE/rejected")" -eq 3 ]
+	check "publication warning" contains "$out" "progress"
+	check "no window launched" [ ! -e "$FAKE_STATE/progress.calls" ]
+	if compgen -G "$f.*" >/dev/null; then fail "$CURRENT: leaked temporary file"; fi
+	mkdir "$T/directory"
+	check "directory is not a valid status file" env DEV_LOADER_PROGRESS_FILE="$T/directory" bash -c '
+		source "$1"; PROGRESS=1; progress_start
+		[ "$PROGRESS_ON" = 0 ] && [ -z "$PROGRESS_PID" ]
+	' _ "$LOADER"
+	check "nothing moved into directory" [ -z "$(ls -A "$T/directory")" ]
+}
+
+test_progress_retries_terminal_and_preserves_siblings() {
+	local f="$RL/dev-loader/progress"
+	mkdir -p "$RL/dev-loader"
+	printf 'state=building\n' > "$f"
+	printf 'keep\n' > "$f.tmp"
+	check "retry publishes failure" bash -c '
+		source "$1"
+		PROGRESS_ON=1
+		mv() {
+			if [ ! -e "$FAKE_STATE/rejected" ]; then touch "$FAKE_STATE/rejected"; return 1; fi
+			command mv "$@"
+		}
+		progress_fail "plugin failed"
+	' _ "$LOADER"
+	check "failure delivered" [ "$(progress_field state)" = failed ]
+	check "unrelated file untouched" grep -qx keep "$f.tmp"
+	check "missing directory reported" env DEV_LOADER_PROGRESS_FILE="$T/missing/progress" bash -c '
+		source "$1"; PROGRESS_ON=1
+		! progress_set failed 100 "missing"
+	' _ "$LOADER"
+}
+
+test_progress_cancel_and_quit_are_not_failure() {
+	make_unmerged_fixture
+	local out
+	out=$(loader --progress --fast </dev/null) || fail "$CURRENT: picker cancellation failed"
+	check "picker dismissed" [ "$(progress_field state)" = cancelled ]
+	check "no picker failure log" lacks "$out" "dev-loader: log:"
+	out=$(printf 'q\n' | loader --plugins group-ironman --progress --fast) || fail "$CURRENT: quit failed"
+	check "explicit quit dismissed" [ "$(progress_field state)" = cancelled ]
+	check "no quit failure log" lacks "$out" "dev-loader: log:"
+	check "no build" [ ! -s "$FAKE_STATE/gradle.log" ]
+	check "no delayed signal scheduled" bash -c '
+		source "$1"; PROGRESS_ON=1; PROGRESS_PID=12345678; PROGRESS_STARTED=fixture
+		progress_fail() { touch "$FAKE_STATE/scheduled"; }
+		trap on_exit EXIT; exit 0
+	' _ "$LOADER"
+	check "no failure timer" [ ! -e "$FAKE_STATE/scheduled" ]
+}
+
+test_progress_text_cannot_inject_lines() {
+	local f="$T/status"
+	# a plugin name is shown in the text: newlines in it must not add keys
+	DEV_LOADER_APP_LOG=$'demo\nlaunch=wrong' DEV_LOADER_PROGRESS_FILE="$f" bash -c 'source "$1"; PROGRESS_ON=1; PROGRESS_ID=fixture; progress_set building 5 "$2"' x "$LOADER" $'Evil\nstate=done\r\nlog=/etc/passwd'
+	check "exactly one line per status field" [ "$(wc -l < "$f" | tr -d ' ')" = 5 ]
+	check "launch ID stayed intact" [ "$(sed -n 's/^launch=//p' "$f")" = fixture ]
+	check "state stayed building" [ "$(sed -n 's/^state=//p' "$f")" = building ]
+	check "log was not overridden" [ "$(sed -n 's/^log=//p' "$f")" != /etc/passwd ]
+	check "the name is still shown, on one line" grep -qx 'text=Evil state=done  log=/etc/passwd' "$f"
 }
 
 test_exec_without_flag_keeps_gradle_run() {

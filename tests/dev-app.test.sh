@@ -42,6 +42,9 @@ setup() {
 	: > "$FAKE_STATE/gradle.log"
 	export -f pgrep fake_gradlew gh
 	export DEV_LOADER_GRADLEW=fake_gradlew
+	# The app shows a loading window; never open a real one from a test.
+	export -f fake_progress_java
+	export DEV_LOADER_PROGRESS_JAVA=fake_progress_java
 }
 
 teardown() { rm -rf "$T"; }
@@ -49,6 +52,12 @@ teardown() { rm -rf "$T"; }
 # Exported bash functions shadow the real commands inside the loader's bash.
 pgrep() { return 1; } # no RuneLite is running
 gh() { return 0; }    # no open PRs
+
+# Stands in for the java that runs the loading window: records the call, shows nothing.
+fake_progress_java() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
+	printf '%s\n' "${DEV_LOADER_PANEL_ID:-}" >> "$FAKE_STATE/readers"
+}
 
 # Stands in for the osascript call that raises the running client's window.
 fake_activate() { echo "$*" >> "$FAKE_STATE/activated"; }
@@ -60,7 +69,14 @@ fake_gradlew() {
 	for a in "$@"; do
 		case "$a" in
 		jar) mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
-		run) [ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run" ;;
+		devLoaderPrintRun) [ -f "$FAKE_STATE/host-fail" ] && return 29 ;;
+		run)
+			if [ -f "$FAKE_STATE/host-fail" ]; then
+				cp "$HOME/.runelite/dev-loader/progress" "$FAKE_STATE/before-failure"
+				printf '%s\n' "fixture host compilation error" >&2
+				return 37
+			fi
+			[ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run" ;;
 		esac
 	done
 	return 0
@@ -145,6 +161,23 @@ test_app_bundle_structure() {
 	check "logs to app.log" grep -q 'dev-loader"' "$run"
 }
 
+test_native_window_publication_and_fallback() {
+	command -v clang >/dev/null 2>&1 || { printf '    (skipped: no clang)\n'; return 0; }
+	if ! clang -O2 -Wall -Wextra -framework CoreFoundation -framework CoreGraphics \
+			-o "$T/check-progress" "$HERE/launcher-progress.c"; then
+		fail "$CURRENT: could not build the native test"
+		return 1
+	fi
+	check "terminal writer and exec fallback" "$T/check-progress" "$T"
+	if javac -d "$T" "$REPO/scripts/ProgressWindow.java" "$HERE/ExecHandoffTest.java"; then
+		check "delayed exec failure reaches the waiting reader" java -ea -Djava.awt.headless=true \
+			-cp "$T" ExecHandoffTest "$T/check-progress" "$T"
+	else
+		fail "$CURRENT: could not compile the headless handoff fixture"
+	fi
+	if compgen -G "$T/progress.*" >/dev/null; then fail "$CURRENT: orphaned panel temporary file"; fi
+}
+
 test_app_native_launcher_runs_loader_and_falls_back() {
 	command -v clang >/dev/null 2>&1 || { printf '    (skipped: no clang)\n'; return 0; }
 	two_plugins
@@ -188,6 +221,60 @@ test_app_launch_logs_and_runs_loader() {
 	check "all plugins picked (--all)" grep -q 'Sideloaded Combat Vitals' "$log"
 	check "dock name passed to gradle" grep -q -- '-PdevLoaderDockName=RuneLite Dev' "$FAKE_STATE/gradle.log"
 	check "tests skipped (--fast)" [ "$(grep -Ec ' test( |$)' "$FAKE_STATE/gradle.log")" = 0 ]
+}
+
+test_app_launch_shows_loading_window_with_the_bundle_icon() {
+	two_plugins
+	build_app
+	# Contents/MacOS/runelite-dev is the native launcher (Mach-O) when clang is here, so
+	# run what it runs: Contents/Resources/run.sh, as the launcher does, with the file the
+	# loader writes the java command to. Fake Gradle cannot resolve the run command, so the
+	# loader falls back to `gradlew run` without a native window observer.
+	DEV_APP_PRINT_EXEC="$T/exec.cmd" DEV_APP_REPO="$REPO" bash "$APP/Contents/Resources/run.sh" </dev/null >/dev/null 2>&1
+	local c
+	c=$(cat "$FAKE_STATE/progress.calls" 2>/dev/null)
+	check "window started once" [ "$(grep -c 'ProgressWindow.java' "$FAKE_STATE/progress.calls")" = 1 ]
+	check "status ends with unobserved handoff" grep -qx 'state=handoff' "$RL/dev-loader/progress"
+	check "window got the bundle icon" bash -c '[[ "$1" == *"RuneLite Dev.app/Contents/Resources/icon.icns"* ]]' _ "$c"
+	check "window titled RuneLite Dev" bash -c '[[ "$1" == *"RuneLite Dev"* ]]' _ "$c"
+}
+
+test_app_reports_failed_host_after_resolution_failure() {
+	two_plugins
+	build_app
+	: > "$FAKE_STATE/host-fail"
+	local rc=0 log="$RL/dev-loader/app.log" status="$RL/dev-loader/progress"
+	DEV_APP_PRINT_EXEC="$T/exec.cmd" DEV_APP_REPO="$REPO" bash "$APP/Contents/Resources/run.sh" </dev/null >/dev/null 2>&1 || rc=$?
+	check "resolution and fallback both ran" grep -q 'devLoaderPrintRun' "$FAKE_STATE/gradle.log"
+	check "fallback actually ran" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "no premature success" grep -qx 'state=handoff' "$FAKE_STATE/before-failure"
+	local old next
+	old=$(sed -n 's/^launch=//p' "$FAKE_STATE/before-failure")
+	next=$(sed -n 's/^launch=//p' "$status")
+	check "replacement has its own launch ID" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$old" "$next"
+	# The fake helper runs asynchronously after publication.
+	local poll
+	for ((poll = 0; poll < 30; poll++)); do
+		grep -Fqx "$next" "$FAKE_STATE/readers" 2>/dev/null && break
+		sleep 0.1
+	done
+	check "original reader" grep -Fqx "$old" "$FAKE_STATE/readers"
+	check "one recipient for failure" [ "$(grep -Fxc "$next" "$FAKE_STATE/readers")" = 1 ]
+	check "original Gradle status" [ "$rc" = 37 ]
+	check "terminal failure" grep -qx 'state=failed' "$status"
+	check "failed host and status" grep -Eq '^text=.*GIM Utilities.*37' "$status"
+	check "shows current application log" grep -Fqx "log=$log" "$status"
+	check "log contains this host failure" grep -Eq 'GIM Utilities.*37' "$log"
+	check "writes no Java command" [ ! -s "$T/exec.cmd" ]
+}
+
+# The window is Java, which cannot read .icns: the bundle carries icon.png beside it.
+test_app_bundle_has_a_png_icon_for_the_window() {
+	make_icon_png "$T/icon.png"
+	bash "$BUILD_APP" --out "$T/Apps" --repo "$REPO" --icon "$T/icon.png" >"$T/build.out" 2>&1
+	local png="$T/Apps/RuneLite Dev.app/Contents/Resources/icon.png"
+	check "icon.png present" [ -s "$png" ]
+	check "icon.png is a PNG" [ "$(head -c 4 "$png" | tail -c 3)" = PNG ]
 }
 
 test_app_second_launch_with_live_pid_starts_no_second_client() {

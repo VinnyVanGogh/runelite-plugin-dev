@@ -25,6 +25,9 @@
 #                                          this process IS the client JVM (RuneLite Dev.app passes it).
 #                                          A detached watcher restores everything when the client exits.
 #                                          Falls back to `./gradlew run` with a warning if that fails.
+#   scripts/dev-loader.sh --progress       show the loading window (on by itself with --exec; never in a
+#                                          plain terminal run): scripts/ProgressWindow.java, fed by
+#                                          ~/.runelite/dev-loader/progress, which the loader rewrites per step
 #   scripts/dev-loader.sh --print-exec FILE like --exec, but write the command to FILE instead of
 #                                          running it, then exit 0: NUL-separated client log, working
 #                                          dir, java, then the full argv. RuneLite Dev.app's native
@@ -116,6 +119,19 @@ DOCK_INIT_SCRIPT="${DEV_LOADER_DOCK_INIT:-$SCRIPT_DIR/perf/dock-name-init.gradle
 DOCK_NAME=""
 DOCK_ICON=""
 EXEC_CLIENT=0
+# The loading window (scripts/ProgressWindow.java, a Swing window run by the JDK's
+# single-file launcher): on for --exec (RuneLite Dev.app) and --progress, never for a
+# plain terminal run. The loader writes the status file at each step; the window only
+# reads it. (It replaced an osascript/JXA window that never appeared, 2026-12-11.)
+PROGRESS=0
+PROGRESS_ON=0
+PROGRESS_FILE="${DEV_LOADER_PROGRESS_FILE:-$RL_DIR/dev-loader/progress}"
+PROGRESS_SRC="${DEV_LOADER_PROGRESS_SRC:-$SCRIPT_DIR/ProgressWindow.java}"
+PROGRESS_LOG="${DEV_LOADER_APP_LOG:-$RL_DIR/dev-loader/app.log}"
+PROGRESS_FAIL_CLOSE="${DEV_LOADER_PROGRESS_FAIL_CLOSE:-20}" # seconds the failure window stays up
+PROGRESS_PID=""
+PROGRESS_STARTED=""
+PROGRESS_ID=""
 PRINT_EXEC=""
 PRINT_RUN_INIT_SCRIPT="${DEV_LOADER_PRINT_RUN_INIT:-$SCRIPT_DIR/perf/print-run-command-init.gradle}"
 NO_PROMPT=0
@@ -161,7 +177,7 @@ P_SRC=()
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
-die() { printf 'dev-loader: %s\n' "$*" >&2; exit 1; }
+die() { progress_fail "$*"; printf 'dev-loader: %s\n' "$*" >&2; exit 1; }
 is_dry() { [ "$DRY_RUN" = 1 ]; }
 
 # act <what> <command...>: run it, or under --dry-run only say what would run.
@@ -176,7 +192,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,21s/^# \{0,1\}//p' "$0"
+	awk 'NR >= 3 { if ($0 == "#" && seen_opt) exit; if (/^#   /) seen_opt = 1; sub(/^# ?/, ""); print }' "$0"
 }
 
 parse_args() {
@@ -222,6 +238,7 @@ parse_args() {
 			;;
 		--dock-icon=*) DOCK_ICON=${1#*=} ;;
 		--exec) EXEC_CLIENT=1 ;;
+		--progress) PROGRESS=1 ;;
 		--print-exec)
 			[ $# -ge 2 ] || die "--print-exec needs a file"
 			EXEC_CLIENT=1 PRINT_EXEC=$2
@@ -444,6 +461,11 @@ wait_for_client_exit() { # the client saves its profile on the way out; restore 
 on_exit() {
 	local rc=$?
 	trap - EXIT INT TERM
+	if [ "$rc" -eq 0 ]; then
+		progress_set cancelled 100 "Launch cancelled"
+	else
+		progress_fail "The loader stopped before the client started (status $rc)."
+	fi
 	stop_perf_live
 	if [ "$CLEANUP_ARMED" = 2 ]; then # --install-only: only temporary worktrees to drop
 		remove_worktrees
@@ -1085,6 +1107,7 @@ build_plugin() { # build_plugin <index>: the launcher runs through `gradlew run`
 	[ "$FAST" = 1 ] || tasks+=(test)
 	is_sideloaded "$i" && tasks+=(jar)
 	[ "${#tasks[@]}" -gt 0 ] || return 0
+	progress_build "$((i + 1))" "${#P_DIR[@]}"
 	say "Building $name (${tasks[*]})"
 	act "build $name" run_gradle "${P_SRC[$i]}" "${tasks[@]}" || die "$name: build failed"
 }
@@ -1353,6 +1376,159 @@ notify() {
 	fi
 }
 
+# ------------------------------------------------------- loading window
+# The status file is the whole interface: key=value lines (state, percent, text,
+# log and launch ID), rewritten whole and moved into place, so the window never reads half a
+# write. Values are one line: a plugin name with a newline in it cannot add a
+# key. Every function is a no-op unless the window is on, and never fatal.
+
+progress_wanted() { { [ "$EXEC_CLIENT" = 1 ] || [ "$PROGRESS" = 1 ]; } && ! is_dry; }
+
+# progress_set <state> <percent> <text>
+progress_set() {
+	[ "$PROGRESS_ON" = 1 ] || return 0
+	local text=${3//$'\n'/ } log=${PROGRESS_LOG//$'\n'/ }
+	text=${text//$'\r'/ }
+	log=${log//$'\r'/ }
+	local attempt tmp
+	for attempt in 1 2 3; do
+		[ "$attempt" = 1 ] || sleep 0.1
+		# mv into a directory can succeed without replacing the status file.
+		[ ! -d "$PROGRESS_FILE" ] && [ ! -L "$PROGRESS_FILE" ] || break
+		tmp=$(mktemp "$PROGRESS_FILE.XXXXXX") || continue
+		if printf 'state=%s\npercent=%s\ntext=%s\nlog=%s\nlaunch=%s\n' "$1" "$2" "$text" "$log" "$PROGRESS_ID" > "$tmp" &&
+			mv -f "$tmp" "$PROGRESS_FILE"; then
+			return 0
+		fi
+		rm -f "$tmp"
+	done
+	warn "could not publish progress ($1) to $PROGRESS_FILE"
+	return 1
+}
+
+# progress_java: the java that runs the window (a JDK 11+: it runs the .java file itself).
+# Dev.app starts with a bare PATH, so JAVA_HOME and /usr/libexec/java_home come first.
+progress_java() {
+	local j
+	if [ -n "${DEV_LOADER_PROGRESS_JAVA:-}" ]; then printf '%s' "$DEV_LOADER_PROGRESS_JAVA"; return 0; fi
+	if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then printf '%s' "$JAVA_HOME/bin/java"; return 0; fi
+	if [ -x /usr/libexec/java_home ] && j=$(/usr/libexec/java_home 2>/dev/null) && [ -x "$j/bin/java" ]; then
+		printf '%s' "$j/bin/java"
+		return 0
+	fi
+	command -v java
+}
+
+# progress_start: write the first line, then start the window on it.
+progress_start() {
+	progress_wanted || return 0
+	mkdir -p "$STATE_DIR" || { warn "cannot prepare progress directory"; return 0; }
+	local java
+	java=$(progress_java) || { warn "no java found for the loading window; continuing without it."; return 0; }
+	# The native writer and Java reader must agree on this launch. A
+	# plain terminal launch has no native parent to provide an ID.
+	PROGRESS_ID=${DEV_LOADER_LAUNCH_ID:-}
+	if [[ ! $PROGRESS_ID =~ ^[A-Za-z0-9-]+$ ]]; then
+		PROGRESS_ID="$$-$RANDOM-$RANDOM-$RANDOM"
+	fi
+	# The app already redirects stderr. For a terminal retry, use a
+	# fresh path even when an earlier launch had the same PID. The
+	# failure writer also uses noclobber at the time of creation.
+	PROGRESS_LOG="${DEV_LOADER_APP_LOG:-$STATE_DIR/app.log}"
+	if [ -z "${DEV_LOADER_APP_LOG:-}" ] && { [ -e "$PROGRESS_LOG" ] || [ -L "$PROGRESS_LOG" ]; }; then
+		PROGRESS_LOG="$STATE_DIR/launch-$PROGRESS_ID.log"
+		while [ -e "$PROGRESS_LOG" ] || [ -L "$PROGRESS_LOG" ]; do
+			PROGRESS_LOG="$STATE_DIR/launch-$PROGRESS_ID-$RANDOM.log"
+		done
+	fi
+	PROGRESS_ON=1
+	if ! progress_set building 2 "Updating plugins"; then
+		PROGRESS_ON=0
+		return 0
+	fi
+	progress_show "$java"
+}
+
+progress_show() {
+	local java=$1
+	# UIElement: no Dock icon of its own (the client owns the Dock icon). headless=false
+	# in case JAVA_TOOL_OPTIONS says otherwise. The last argument is the PID the window
+	# watches: it closes itself when that process is gone without a word. That is this
+	# loader, or, under the native launcher (DEV_LOADER_WATCH_PID), the app's own process,
+	# which outlives the loader and goes on to become the client. Not `nohup`: it cannot
+	# run a shell function (the tests' fake java). disown keeps the shell's exit from
+	# hanging it up.
+	DEV_LOADER_PANEL_ID="$PROGRESS_ID" "$java" -Djava.awt.headless=false -Dapple.awt.UIElement=true -XX:TieredStopAtLevel=1 \
+		"$PROGRESS_SRC" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" "$PROGRESS_FAIL_CLOSE" "${DEV_LOADER_WATCH_PID:-$$}" \
+		>>"$STATE_DIR/progress-window.log" 2>&1 </dev/null &
+	PROGRESS_PID=$!
+	PROGRESS_STARTED=$(ps -p "$PROGRESS_PID" -o lstart= 2>/dev/null || true)
+	disown "$PROGRESS_PID" 2>/dev/null || true
+}
+
+# progress_build <index> <count>: the build steps share 10..85 percent.
+progress_build() {
+	progress_set building $((10 + 75 * ($1 - 1) / $2)) "Building ${P_NAME[$1 - 1]} ($1 of $2)"
+}
+
+# A failed ps query cannot establish that a PID still belongs to this panel.
+progress_same_process() {
+	local pid=$1 started=$2 now
+	[[ $pid =~ ^[1-9][0-9]{0,8}$ ]] && [ "$pid" -gt 1 ] && [ -n "$started" ] || return 1
+	now=$(ps -p "$pid" -o lstart= 2>/dev/null) && [ "$now" = "$started" ]
+}
+
+# progress_fail <text>: the window shows the text and "Show log", then closes
+# itself after PROGRESS_FAIL_CLOSE seconds (Board 2026-12-11). The terminal gets
+# the log path. This process is about to exit, so a detached timer also kills the
+# window a few seconds after that deadline: a window that cannot close itself
+# (stuck, or never read the file) must not be left behind.
+progress_fail() {
+	[ "$PROGRESS_ON" = 1 ] || return 0
+	if [ -z "${DEV_LOADER_APP_LOG:-}" ] && [ ! -e "$PROGRESS_LOG" ] && [ ! -L "$PROGRESS_LOG" ]; then
+		(umask 077; set -C; printf 'dev-loader: %s%s\n' "$1" "${CLIENT_LOG:+ (see $CLIENT_LOG)}" > "$PROGRESS_LOG") ||
+			warn "cannot create failure log at $PROGRESS_LOG"
+	fi
+	# After handoff the original reader can be past its last poll even
+	# if its PID is still live. Transfer the failure to a new reader in
+	# the same atomic write. The first reader rejects this generation.
+	local replacement="" prior_pid="" prior_started=""
+	if [ "${2:-}" = handoff ] && [ -n "$PROGRESS_PID" ]; then
+		if replacement=$(progress_java); then
+			PROGRESS_ID="$PROGRESS_ID-failure"
+		else
+			replacement=""
+		fi
+	fi
+	if progress_set failed 100 "$1"; then
+		if [ -n "$replacement" ]; then
+			# A stalled reader may never see its generation retire.
+			prior_pid=$PROGRESS_PID
+			prior_started=${PROGRESS_STARTED:-}
+			progress_show "$replacement"
+		fi
+	else
+		warn "loading window could not display the failure: $1"
+	fi
+	PROGRESS_ON=0
+	printf 'dev-loader: log: %s\n' "$PROGRESS_LOG" >&2
+	local pid=${PROGRESS_PID:-} started=${PROGRESS_STARTED:-}
+	[ -n "$pid$prior_pid" ] || return 0
+	(
+		sleep $((PROGRESS_FAIL_CLOSE + 5))
+		if [ "$prior_pid" != "$pid" ] && progress_same_process "$prior_pid" "$prior_started"; then
+			kill "$prior_pid" 2>/dev/null || true
+		fi
+		progress_same_process "$pid" "$started" && kill "$pid" 2>/dev/null
+		exit 0
+	) >/dev/null 2>&1 </dev/null &
+	disown $! 2>/dev/null || true
+}
+
+# Without a window observer we can only confirm handoff. Leave failure
+# reporting armed if exec returns or the Gradle fallback fails.
+progress_handoff() { progress_set handoff 92 "Starting RuneLite"; }
+
 # Detached watcher for --exec. The EXIT trap that normally puts everything back
 # dies with the exec, so a separate process waits for the client PID (the same
 # PID as this loader) to go away, then runs --restore and the perf summary.
@@ -1422,6 +1598,12 @@ exec_client() {
 		if { printf '%s\0' "${CLIENT_LOG:-}" "$wd" "$java" ${jvm[@]+"${jvm[@]}"} -cp "$cp" "$main" "${cargs[@]}"; } > "$PRINT_EXEC"; then
 			printf '%s\n' "$watch" > "$LOCK"
 			start_exec_watcher "$watch"
+			# The loader is done but the client is not up yet: the native launcher starts
+			# the JVM next, in $watch. The window stays on "Starting RuneLite" and watches
+			# $watch (progress_start gave it that pid); the launcher writes state=done once
+			# the client's first window exists, or state=failed if the JVM cannot start.
+			progress_set building 92 "Starting RuneLite"
+			PROGRESS_ON=0
 			exit 0
 		fi
 		trap on_exit EXIT
@@ -1431,6 +1613,7 @@ exec_client() {
 		warn "--print-exec: could not write $PRINT_EXEC; using ./gradlew run."
 		return 1
 	fi
+	progress_handoff
 	start_exec_watcher
 	shopt -s execfail
 	if [ -n "$CLIENT_LOG" ]; then
@@ -1480,6 +1663,9 @@ launch() {
 		say "Note: no Jagex launcher credentials file. Log in with the client's Jagex account panel, or see the README."
 	say "Launching the dev client from ${P_NAME[0]}${others:+ with ${others#, } sideloaded}. Close it to put everything back."
 	act "forget any earlier dev session" rm -f "$STATE_DIR/session"
+	# Not "Starting ...": the window's 60 s starting timer runs from the first line that
+	# says so, and resolving the run command through Gradle can take most of that.
+	progress_set building 88 "Resolving the client's run command"
 	if [ "$EXEC_CLIENT" = 1 ] && ! is_dry; then
 		if [ "$PERF_LIVE" = 1 ]; then
 			warn "--exec cannot run the live perf view (it needs this process to stay); using ./gradlew run."
@@ -1487,6 +1673,7 @@ launch() {
 			exec_client "$args" "${gradle_args[@]}" # returns only when it could not exec
 		fi
 	fi
+	progress_handoff
 	start_perf_live
 	if is_dry; then
 		if [ "$PERF" = 1 ]; then
@@ -1501,6 +1688,13 @@ launch() {
 		[ "$rc" -ne 0 ] && warn "dev client exited with status $rc (see $CLIENT_LOG)"
 	else
 		run_gradle "${P_SRC[0]}" "${gradle_args[@]}" || rc=$?
+	fi
+	if [ "$rc" -ne 0 ]; then
+		local message="${P_NAME[0]}: Gradle run failed (status $rc)"
+		warn "$message"
+		progress_fail "$message" handoff
+	else
+		PROGRESS_ON=0
 	fi
 	finish_perf
 	return "$rc"
@@ -1541,6 +1735,7 @@ main() {
 	else
 		refuse_if_running
 		arm_cleanup
+		progress_start
 	fi
 	select_plugins
 	notify "Building ${#P_DIR[@]} plugins..."

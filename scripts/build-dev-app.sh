@@ -80,6 +80,9 @@ iconutil -c icns "$ICONSET" -o "$WORK/icon.icns" || die "iconutil failed"
 NEW="$WORK/$APP_NAME.app"
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
 cp "$WORK/icon.icns" "$NEW/Contents/Resources/icon.icns"
+# The loading window (scripts/ProgressWindow.java) is Java: it cannot read .icns, so the
+# bundle carries a small PNG of the same icon beside it.
+cp "$ICONSET/icon_128x128@2x.png" "$NEW/Contents/Resources/icon.png" || die "could not copy the window icon"
 
 cat > "$NEW/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -132,6 +135,7 @@ LOG="$STATE_DIR/app.log"
 LOCK="$STATE_DIR/pid"
 mkdir -p "$STATE_DIR"
 exec </dev/null >>"$LOG" 2>&1
+export DEV_LOADER_APP_LOG="${DEV_LOADER_APP_LOG:-$LOG}"
 printf '\n=== %s: RuneLite Dev.app launched ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"
 
 activate() { # activate <pid...>: bring those processes' windows to the front
@@ -174,7 +178,8 @@ bash -n "$RUN_SH" || die "generated run.sh has a syntax error"
 # The app's executable: the native launcher (scripts/dev-app/launcher.c) when
 # clang is here, else run.sh itself.
 if command -v clang >/dev/null 2>&1 &&
-	clang -O2 -Wall -o "$EXE" "$SCRIPT_DIR/dev-app/launcher.c" 2>"$WORK/clang.log"; then
+	clang -O2 -Wall -framework CoreFoundation -framework CoreGraphics \
+		-o "$EXE" "$SCRIPT_DIR/dev-app/launcher.c" 2>"$WORK/clang.log"; then
 	codesign --force -s - "$NEW" >/dev/null 2>&1 || printf 'build-dev-app: warning: ad-hoc codesign failed\n' >&2
 	LAUNCHER_KIND="native launcher (JVM runs in the app's process)"
 else
