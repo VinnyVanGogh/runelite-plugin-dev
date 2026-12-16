@@ -27,6 +27,8 @@
  *     splash included), found with CGWindowListCopyWindowInfo; no permission is needed
  *     for the owner pid and layer;
  *   - state=failed if the process exits before that happened (the JVM could not start).
+ * Only the exec fallback has no window watcher. It reports a handoff, never a
+ * detected client, and replaces that with failed if exec returns.
  * Nothing is written when there is no status file, i.e. no window was started.
  */
 #include <CoreFoundation/CoreFoundation.h>
@@ -67,20 +69,57 @@ static void logmsg(const char *msg, const char *detail) {
 /* ---- loading window status (see the header comment) ---- */
 
 static char g_progress[PATH_MAX]; /* the window's status file; empty if unknown */
-static volatile int g_window_seen = 0;
+static pthread_mutex_t g_publish_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_published;
 
-/* Rewrites the status file whole and moves it into place (the window never reads a
- * half write). Does nothing when the file is not there: no window was started. */
-static void progress_write(const char *state, int percent, const char *text) {
+/* Only replace an existing panel file. A failed write leaves the old state
+ * readable and the terminal decision available for a later attempt. */
+static int progress_write(const char *state, const char *text) {
 	struct stat st;
 	char tmp[PATH_MAX];
-	if (g_progress[0] == '\0' || stat(g_progress, &st) != 0) return;
-	snprintf(tmp, sizeof tmp, "%s.launcher.tmp", g_progress);
-	FILE *f = fopen(tmp, "w");
-	if (f == NULL) return;
-	fprintf(f, "state=%s\npercent=%d\ntext=%s\n", state, percent, text);
-	fclose(f);
-	rename(tmp, g_progress);
+	if (!g_progress[0]) return 0;
+	if (lstat(g_progress, &st) != 0) {
+		if (errno != ENOENT) logmsg("cannot check panel status", strerror(errno));
+		return 0;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		logmsg("panel status is not a regular file", NULL);
+		return 0;
+	}
+	int n = snprintf(tmp, sizeof tmp, "%s.launcher.XXXXXX", g_progress);
+	if (n < 0 || (size_t)n >= sizeof tmp) {
+		logmsg("panel status path too long", NULL);
+		return 0;
+	}
+	int fd = mkstemp(tmp);
+	if (fd < 0) {
+		logmsg("cannot create panel status", strerror(errno));
+		return 0;
+	}
+	FILE *f = fdopen(fd, "w");
+	int err = 0;
+	if (!f) {
+		err = errno;
+		close(fd);
+	} else {
+		if (fprintf(f, "state=%s\npercent=100\ntext=%s\n", state, text) < 0) err = errno;
+		if (fclose(f) != 0 && !err) err = errno;
+	}
+	if (!err && rename(tmp, g_progress) == 0) return 1;
+	logmsg("cannot publish panel status", strerror(err ? err : errno));
+	if (unlink(tmp) != 0) logmsg("cannot discard panel status", strerror(errno));
+	return 0;
+}
+
+/* The VM can call exit while the watcher is publishing. Only the first
+ * successful replace counts, and exit must wait for it to finish. */
+static void report_terminal(int seen) {
+	pthread_mutex_lock(&g_publish_lock);
+	if (!g_published) {
+		g_published = seen ? progress_write("done", "RuneLite is up")
+		                   : progress_write("failed", "RuneLite exited before its window appeared.");
+	}
+	pthread_mutex_unlock(&g_publish_lock);
 }
 
 /* True when this process owns an on-screen, normal-layer window. */
@@ -107,8 +146,7 @@ static void *watch_for_window(void *arg) {
 	(void)arg;
 	for (int i = 0; i < 240; i++) {
 		if (own_window_exists()) {
-			g_window_seen = 1;
-			progress_write("done", 100, "RuneLite is up");
+			report_terminal(1);
 			return NULL;
 		}
 		usleep(250000);
@@ -118,21 +156,32 @@ static void *watch_for_window(void *arg) {
 
 /* The process is ending: if the client never showed a window, say so. */
 static void at_exit_report(void) {
-	if (!g_window_seen) {
-		progress_write("failed", 100, "RuneLite exited before its window appeared.");
-	}
+	report_terminal(0);
 }
 
 static void start_window_watch(void) {
 	pthread_t t;
 	pthread_attr_t attr;
-	atexit(at_exit_report);
-	if (pthread_attr_init(&attr) != 0) return;
-	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-	if (pthread_create(&t, &attr, watch_for_window, NULL) != 0) {
-		logmsg("cannot start the window watcher", strerror(errno));
+	if (atexit(at_exit_report) != 0) logmsg("cannot register exit report", NULL);
+	int err = pthread_attr_init(&attr);
+	if (!err) {
+		err = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		if (!err) err = pthread_create(&t, &attr, watch_for_window, NULL);
+		pthread_attr_destroy(&attr);
 	}
-	pthread_attr_destroy(&attr);
+	if (err) {
+		logmsg("cannot start the window watcher", strerror(err));
+		progress_write("handoff", "Starting RuneLite");
+	}
+}
+
+/* A successful exec keeps the watched PID but replaces this program. */
+static int exec_java(char **args) {
+	progress_write("handoff", "Starting RuneLite");
+	execv(args[0], args);
+	logmsg("exec java failed", strerror(errno));
+	progress_write("failed", "Could not start the Java runtime.");
+	return 1;
 }
 
 int main(int argc, char **argv) {
@@ -144,10 +193,15 @@ int main(int argc, char **argv) {
 	const char *home = getenv("HOME");
 	const char *pfile = getenv("DEV_LOADER_PROGRESS_FILE");
 	char path[PATH_MAX];
+	int plen = 0;
 	if (pfile != NULL && *pfile) {
-		snprintf(g_progress, sizeof g_progress, "%s", pfile);
+		plen = snprintf(g_progress, sizeof g_progress, "%s", pfile);
 	} else if (home != NULL) {
-		snprintf(g_progress, sizeof g_progress, "%s/.runelite/dev-loader/progress", home);
+		plen = snprintf(g_progress, sizeof g_progress, "%s/.runelite/dev-loader/progress", home);
+	}
+	if (plen < 0 || (size_t)plen >= sizeof g_progress) {
+		g_progress[0] = '\0';
+		logmsg("panel status path too long", NULL);
 	}
 	if (home != NULL) {
 		snprintf(path, sizeof path, "%s/.runelite/dev-loader", home);
@@ -271,7 +325,5 @@ int main(int argc, char **argv) {
 		start_window_watch(); /* the loading window stays up until the client's window exists */
 		return jli(jargc, jargv);
 	}
-	execv(jargv[0], jargv);
-	logmsg("exec java failed", strerror(errno));
-	return 1;
+	return exec_java(jargv);
 }

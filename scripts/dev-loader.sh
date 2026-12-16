@@ -191,7 +191,7 @@ act() {
 }
 
 usage() {
-	sed -n '3,21s/^# \{0,1\}//p' "$0"
+	awk 'NR >= 3 { if ($0 == "#" && seen_opt) exit; if (/^#   /) seen_opt = 1; sub(/^# ?/, ""); print }' "$0"
 }
 
 parse_args() {
@@ -1425,6 +1425,13 @@ progress_build() {
 	progress_set building $((10 + 75 * ($1 - 1) / $2)) "Building ${P_NAME[$1 - 1]} ($1 of $2)"
 }
 
+# A failed ps query cannot establish that a PID still belongs to this panel.
+progress_same_process() {
+	local pid=$1 started=$2 now
+	[[ $pid =~ ^[1-9][0-9]{0,8}$ ]] && [ "$pid" -gt 1 ] && [ -n "$started" ] || return 1
+	now=$(ps -p "$pid" -o lstart= 2>/dev/null) && [ "$now" = "$started" ]
+}
+
 # progress_fail <text>: the window shows the text and "Show log", then closes
 # itself after PROGRESS_FAIL_CLOSE seconds (Board 2026-12-11). The terminal gets
 # the log path. This process is about to exit, so a detached timer also kills the
@@ -1439,8 +1446,7 @@ progress_fail() {
 	[ -n "$pid" ] || return 0
 	(
 		sleep $((PROGRESS_FAIL_CLOSE + 5))
-		# same process as started (not a reused pid): same start time
-		[ "$(ps -p "$pid" -o lstart= 2>/dev/null || true)" = "$started" ] && kill "$pid" 2>/dev/null
+		progress_same_process "$pid" "$started" && kill "$pid" 2>/dev/null
 		exit 0
 	) >/dev/null 2>&1 </dev/null &
 	disown $! 2>/dev/null || true

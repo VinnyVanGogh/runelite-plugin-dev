@@ -151,6 +151,17 @@ test_app_bundle_structure() {
 	check "logs to app.log" grep -q 'dev-loader"' "$run"
 }
 
+test_native_window_publication_and_fallback() {
+	command -v clang >/dev/null 2>&1 || { printf '    (skipped: no clang)\n'; return 0; }
+	if ! clang -O2 -Wall -Wextra -framework CoreFoundation -framework CoreGraphics \
+			-o "$T/check-progress" "$HERE/launcher-progress.c"; then
+		fail "$CURRENT: could not build the native test"
+		return 1
+	fi
+	check "terminal writer and exec fallback" "$T/check-progress" "$T"
+	if compgen -G "$T/progress.*" >/dev/null; then fail "$CURRENT: orphaned panel temporary file"; fi
+}
+
 test_app_native_launcher_runs_loader_and_falls_back() {
 	command -v clang >/dev/null 2>&1 || { printf '    (skipped: no clang)\n'; return 0; }
 	two_plugins

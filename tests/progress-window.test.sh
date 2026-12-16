@@ -50,6 +50,10 @@ png_signature_ok() { [ "$(head -c 4 "$1" | tail -c 3)" = PNG ]; }
 test_close_rules_and_status_parsing() {
 	local out rc=0
 	out=$(win --selftest) || rc=$?
+	check "selftest succeeds" [ "$rc" -eq 0 ]
+	check "status cannot redirect Show log" contains "$out" "PASS: status cannot redirect Show log"
+	check "fallback closes without a native watcher" contains "$out" "PASS: exec handoff closes"
+	check "failed exec wins" contains "$out" "PASS: failed exec keeps the log button"
 	check "selftest ran" contains "$out" "PASS: done closes it"
 	check "no selftest failure" bash -c '[[ "$1" != *FAIL:* ]]' _ "$out"
 	check "failure stays up, then closes after the fail-close seconds" contains "$out" "PASS: failed: closes after the fail-close seconds"

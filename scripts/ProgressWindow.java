@@ -16,6 +16,7 @@ import java.nio.file.Paths;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -43,10 +44,12 @@ import javax.swing.UIManager;
  *
  * It only reads. The loader rewrites <status file> at every step:
  *
- *   state=building|done|failed   percent=0..100   text=one line   log=path
+ *   state=building|handoff|done|failed   percent=0..100   text=one line
  *
  * building: the text and the bar. done: closes. failed: the text (the failing plugin) and a
- * "Show log" button that opens <log>, then closes itself after <fail-close seconds>.
+ * "Show log" button that opens only the log argument supplied at launch. The window closes
+ * after <fail-close seconds>. A fallback exec has no watcher. On handoff, briefly allow a
+ * failed exec to replace the status before dismissing the panel without reporting success.
  * It also closes when the watched process (the last argument) is gone without ever saying failed
  * or done (killed), 60 seconds after the status first said "Starting ...", and 30 minutes after
  * it opened at all, so nothing can leave it up forever.
@@ -67,7 +70,6 @@ public class ProgressWindow {
 		String state = "building";
 		int percent = 0;
 		String text = "";
-		String log = "";
 	}
 
 	/** Parses key=value lines; anything unreadable leaves the defaults. Never throws. */
@@ -94,9 +96,6 @@ public class ProgressWindow {
 				case "text":
 					s.text = val;
 					break;
-				case "log":
-					s.log = val;
-					break;
 				default:
 					break;
 			}
@@ -114,6 +113,7 @@ public class ProgressWindow {
 
 	/** When the window goes away. Pure: the clock and "is the loader alive" are passed in. */
 	static final class Lifecycle {
+		static final long HANDOFF_MS = 1_000L;
 		static final long STARTING_MS = 60_000L;
 		static final long BACKSTOP_MS = 30 * 60_000L;
 		static final int DEAD_POLLS = 3;
@@ -121,6 +121,7 @@ public class ProgressWindow {
 		final long openedAt;
 		long failedAt = 0;
 		long startingAt = 0;
+		long handoffAt = -1;
 		int deadPolls = 0;
 
 		Lifecycle(long failCloseMs, long now) {
@@ -145,6 +146,13 @@ public class ProgressWindow {
 			} else if (++deadPolls >= DEAD_POLLS) {
 				return "the loader is gone";
 			}
+			if ("handoff".equals(s.state) && loaderAlive) {
+				if (handoffAt < 0) {
+					handoffAt = now;
+				}
+				return now - handoffAt >= HANDOFF_MS ? "the launcher handed off to java" : null;
+			}
+			handoffAt = -1;
 			if (s.text.startsWith("Starting")) {
 				if (startingAt == 0) {
 					startingAt = now;
@@ -250,6 +258,10 @@ public class ProgressWindow {
 		return pid > 0 && ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
 	}
 
+	static void bindLog(JButton button, String logArg, Consumer<String> opener) {
+		button.addActionListener(e -> opener.accept(logArg));
+	}
+
 	static void openLog(String log) {
 		if (log == null || log.isEmpty()) {
 			return;
@@ -321,10 +333,7 @@ public class ProgressWindow {
 			if (iconImage != null) {
 				frame.setIconImage(iconImage);
 			}
-			content.showLog.addActionListener(e -> {
-				Status s = read(statusFile);
-				openLog(s.log.isEmpty() ? logArg : s.log);
-			});
+			bindLog(content.showLog, logArg, ProgressWindow::openLog);
 			final Lifecycle life = new Lifecycle(failMs, System.currentTimeMillis());
 			Timer timer = new Timer(250, e -> {
 				Status s = read(statusFile);
@@ -396,11 +405,19 @@ public class ProgressWindow {
 		return s;
 	}
 
-	static void selftest() {
+	static void selftest() throws Exception {
 		long t0 = 1_000_000L;
 		Lifecycle life = new Lifecycle(20_000L, t0);
 		expect("building and the loader alive: stays up", null, life.tick(st("building", "Building X (1 of 2)"), true, t0 + 1000));
 		expect("done closes it", "the loader started the client", life.tick(st("done", "Starting RuneLite"), true, t0 + 2000));
+
+		Status handoff = st("handoff", "Starting RuneLite");
+		life = new Lifecycle(20_000L, t0);
+		expect("exec handoff allows a failure", null, life.tick(handoff, true, t0));
+		expect("exec handoff closes", "the launcher handed off to java", life.tick(handoff, true, t0 + 1000));
+		life = new Lifecycle(20_000L, t0);
+		life.tick(handoff, true, t0);
+		expect("failed exec keeps the log button", null, life.tick(st("failed", "exec failed"), false, t0 + 1000));
 
 		life = new Lifecycle(20_000L, t0);
 		expect("failed: stays up at once", null, life.tick(st("failed", "Building X failed"), true, t0));
@@ -446,7 +463,14 @@ public class ProgressWindow {
 		expect("parse: state", "building", p.state);
 		expect("parse: percent", 64, p.percent);
 		expect("parse: text", "Building Quest Route (9 of 11)", p.text);
-		expect("parse: log", "/x/app.log", p.log);
+		SwingUtilities.invokeAndWait(() -> {
+			Content panel = new Content(null);
+			StringBuilder opened = new StringBuilder();
+			bindLog(panel.showLog, "/trusted/app.log", opened::append);
+			panel.apply(parse(List.of("state=failed", "log=/other/target")), "Test", null);
+			panel.showLog.doClick(0);
+			expect("status cannot redirect Show log", "/trusted/app.log", opened.toString());
+		});
 		expect("parse: percent is clamped", 100, parse(List.of("percent=250")).percent);
 		expect("parse: a bad percent keeps the default", 0, parse(List.of("percent=abc")).percent);
 		expect("a missing status file reads as the defaults", "building", read(Paths.get("/nonexistent/status")).state);

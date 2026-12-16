@@ -801,12 +801,55 @@ test_build_failure_shows_failing_plugin_and_log() {
 	check "terminal gets the log path" contains "$(cat "$T/out")" "dev-loader: log: $RL/dev-loader/app.log"
 }
 
-# A window that stays up on its own: the real window is one process, so the
-# fake replaces its own subshell with sleep and records that PID.
+test_progress_timer_requires_the_original_process() {
+	check "only match a confirmed PID and start time" bash -c '
+		source "$1"
+		ps() { printf "%s\n" "original start"; }
+		progress_same_process 12345 "original start" || exit 1
+		if progress_same_process 12345 "another start" || progress_same_process 0 "original start"; then exit 1; fi
+		ps() { return 1; }
+		if progress_same_process 12345 "" || progress_same_process 12345 "original start"; then exit 1; fi
+	' _ "$LOADER"
+}
+
+test_progress_and_native_handoff_are_in_help() {
+	local help
+	help=$(loader --help)
+	check "loading window option" contains "$help" "--progress"
+	check "native launcher option" contains "$help" "--print-exec FILE"
+	check "no implementation in help" lacks "$help" "set -uo pipefail"
+}
+
+# Accept a single, newline-terminated positive PID only. Never pass file
+# contents to a shell, or signal a process to clean up a failed test.
+read_progress_pid() {
+	local file=$1 pid
+	[ -f "$file" ] && IFS= read -r pid < "$file" || return 1
+	[[ $pid =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+	[ "$(wc -c < "$file")" -eq "$((${#pid} + 1))" ] || return 1
+	[ "$pid" -gt 1 ] && [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] || return 1
+	printf '%s\n' "$pid"
+}
+
+test_progress_pid_is_only_data() {
+	local file="$FAKE_STATE/progress.pid" value
+	if read_progress_pid "$file"; then fail "accepted missing PID"; fi
+	for value in '' 0 1 -1 02 "$$" "$PPID" 2147483648 '2; echo 3' "5' || :" $'42\n46' $'42\n'; do
+		printf '%s\n' "$value" > "$file"
+		if read_progress_pid "$file"; then fail "accepted invalid PID"; fi
+	done
+	printf '12345678\n' > "$file"
+	check "valid helper id" [ "$(read_progress_pid "$file")" = 12345678 ]
+}
+
+progress_helper_gone() { ! kill -0 "$1" 2>/dev/null; }
+
+# A stuck window records its PID then becomes sleep. It expires on its
+# own even when the loader is broken, well after the assertion deadline.
 fake_progress_java_hangs() {
 	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
 	bash -c 'echo $PPID' > "$FAKE_STATE/progress.pid"
-	exec sleep 120
+	exec sleep 40
 }
 
 # Board 2026-12-11: the failure window closes itself (20s; here 1s), and the loader
@@ -821,14 +864,16 @@ test_print_exec_failure_shows_failed_then_the_window_is_gone() {
 	local rc=0 pid
 	loader --plugins group-ironman,combat-vitals --fast --no-prompt --print-exec "$T/exec.cmd" </dev/null >"$T/out" 2>&1 || rc=$?
 	unset DEV_LOADER_PROGRESS_FAIL_CLOSE
-	pid=$(cat "$FAKE_STATE/progress.pid" 2>/dev/null)
+	pid=$(read_progress_pid "$FAKE_STATE/progress.pid") || {
+		fail "$CURRENT: missing or invalid window PID"
+		return 1
+	}
 	check "loader failed" [ "$rc" != 0 ]
 	check "no command was written" [ ! -s "$T/exec.cmd" ]
 	check "window shows failed with the plugin" bash -c '[ "$(sed -n "s/^state=//p" "$1")" = failed ] && grep -q "Combat Vitals" "$1"' _ "$RL/dev-loader/progress"
 	check "window told the fail-close seconds" bash -c '[[ "$(cat "$1")" =~ \ 1\ [0-9]+$ ]]' _ "$FAKE_STATE/progress.calls"
-	check "window process is up right after the failure" kill -0 "${pid:-0}"
-	check "window process is gone after the deadline (no window left behind)" wait_for 20 bash -c "! kill -0 '${pid:-0}' 2>/dev/null"
-	kill "${pid:-0}" 2>/dev/null
+	check "window process is up right after the failure" kill -0 "$pid"
+	check "window process is gone after the deadline (no window left behind)" wait_for 20 progress_helper_gone "$pid"
 	return 0
 }
 
