@@ -8,9 +8,10 @@
 #include <CoreGraphics/CoreGraphics.h>
 
 /* The real watch loop sees just one synthetic layer-zero window for this PID. */
-static int probes, rename_attempts, reject_first, reject_nth, hidden;
+static int probes, rename_attempts, reject_first, reject_nth, hidden, unavailable;
 static CFArrayRef visible_window(void) {
 	probes++;
+	if (unavailable) return NULL;
 	if (hidden) return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
 	assert(probes == 1);
 	int pid = (int)getpid(), layer = 0;
@@ -78,6 +79,11 @@ static void expect_state(const char *state) {
 	char line[128];
 	FILE *f = fopen(g_progress, "r");
 	assert(f && fgets(line, sizeof line, f) && strcmp(line, state) == 0);
+	if (strncmp(state, "state=building", 14) != 0) {
+		int matching = 0;
+		while (fgets(line, sizeof line, f)) matching += strcmp(line, "launch=fixture\n") == 0;
+		assert(matching == 1);
+	}
 	assert(fclose(f) == 0);
 }
 
@@ -96,6 +102,7 @@ static void *exiting(void *unused) {
 static void race(int success_first) {
 	pthread_t first, second;
 	g_published = g_window_seen = 0;
+	g_observed_absence = 1; /* exit can fail only after an empty window query */
 	entered = release_writer = 0;
 	block_rename = 1;
 	assert(!pthread_create(&first, NULL, success_first ? window : exiting, NULL));
@@ -149,10 +156,32 @@ static void observation_ended(int no_thread) {
 	assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/* A failed query is not proof of absence. Check the boundary between
+ * a successful probe and the first attempt to write its result. */
+static void exit_after_query(int absent, int unknown, const char *expected) {
+	pid_t pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		probes = 0;
+		hidden = absent;
+		unavailable = unknown;
+		assert(progress_write("building", "Starting RuneLite"));
+		int result = own_window_exists();
+		assert(probes == 1);
+		at_exit_report();
+		expect_state(expected);
+		assert(result == (unknown ? -1 : !absent));
+		_exit(0);
+	}
+	int status;
+	assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 int main(int argc, char **argv) {
 	assert(argc == 2 && chdir(argv[1]) == 0);
 	alarm(15); /* turn a stuck writer into a failed test */
 	strcpy(g_progress, "progress");
+	strcpy(g_launch_id, "fixture");
 	assert(!progress_write("done", "no panel"));
 	assert(access(g_progress, F_OK) != 0);
 	FILE *f = fopen(g_progress, "wx");
@@ -169,6 +198,9 @@ int main(int argc, char **argv) {
 	reject_nth = 0;
 	observation_ended(0);
 	observation_ended(1);
+	exit_after_query(1, 1, "state=handoff\n");
+	exit_after_query(1, 0, "state=failed\n");
+	exit_after_query(0, 0, "state=done\n");
 	assert(progress_write("failed", "previous state"));
 	fail_close = 1;
 	report_terminal(1);

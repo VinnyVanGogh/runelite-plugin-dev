@@ -15,8 +15,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongFunction;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -45,6 +48,8 @@ import javax.swing.UIManager;
  * It only reads. The loader rewrites <status file> at every step:
  *
  *   state=building|handoff|done|failed|cancelled   percent=0..100   text=one line
+ *   launch=ID shared with exactly one panel via DEV_LOADER_PANEL_ID
+ * A different ID retires this reader before it shows another launch's status or log.
  *
  * Missing or unrecognized status gets five seconds to recover. Cancelling closes quietly.
  * building: the text and the bar. done: closes. failed: the text (the failing plugin) and a
@@ -69,6 +74,11 @@ public class ProgressWindow {
 	/** What the status file says. */
 	static final class Status {
 		String state = "unavailable";
+		String launch = "";
+
+		boolean belongsTo(String expected) {
+			return "unavailable".equals(state) || expected.isEmpty() || launch.equals(expected);
+		}
 		int percent = 0;
 		String text = "";
 	}
@@ -95,6 +105,9 @@ public class ProgressWindow {
 					} catch (NumberFormatException ignored) {
 						// keep the last good value
 					}
+					break;
+				case "launch":
+					s.launch = val;
 					break;
 				case "text":
 					s.text = val;
@@ -268,8 +281,13 @@ public class ProgressWindow {
 		}
 	}
 
-	static boolean alive(long pid) {
-		return pid > 0 && ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+	/** Resolve the original process once. A reused PID cannot revive this watch. */
+	static BooleanSupplier watch(long pid, LongFunction<Optional<ProcessHandle>> lookup) {
+		if (pid <= 0) return () -> true;
+		ProcessHandle owner = lookup.apply(pid).orElse(null);
+		if (owner == null) return () -> false;
+		var start = owner.info().startInstant();
+		return () -> owner.isAlive() && (start.isEmpty() || start.equals(owner.info().startInstant()));
 	}
 
 	static void bindLog(JButton button, String logArg, Consumer<String> opener) {
@@ -326,7 +344,9 @@ public class ProgressWindow {
 				// no pid to watch: the status file alone decides
 			}
 		}
-		final long watchPid = loaderPid;
+		final BooleanSupplier loaderAlive = watch(loaderPid, ProcessHandle::of);
+		final String panel = System.getenv().getOrDefault("DEV_LOADER_PANEL_ID", "");
+		if (!read(statusFile).belongsTo(panel)) return;
 		final long failMs = failCloseMs;
 
 		try {
@@ -351,8 +371,13 @@ public class ProgressWindow {
 			final Lifecycle life = new Lifecycle(failMs, System.currentTimeMillis());
 			Timer timer = new Timer(250, e -> {
 				Status s = read(statusFile);
-			if (!"unavailable".equals(s.state)) content.apply(s, title, frame);
-				String why = life.tick(s, watchPid <= 0 || alive(watchPid), System.currentTimeMillis());
+				if (!s.belongsTo(panel)) {
+					((Timer) e.getSource()).stop();
+					frame.dispose();
+					return;
+				}
+				if (!"unavailable".equals(s.state)) content.apply(s, title, frame);
+				String why = life.tick(s, loaderAlive.getAsBoolean(), System.currentTimeMillis());
 				if (why != null) {
 					System.out.println("ProgressWindow: closing: " + why);
 					System.exit(0);
@@ -420,6 +445,20 @@ public class ProgressWindow {
 	}
 
 	static void selftest() throws Exception {
+		Status retry = parse(List.of("state=building", "launch=next", "log=second.log"));
+		expect("retry belongs to a different launch", false, retry.belongsTo("first"));
+		Status replacement = parse(List.of("state=failed", "launch=next-failure", "log=second.log"));
+		expect("original retires before failure", false, replacement.belongsTo("next"));
+		expect("replacement owns failure", true, replacement.belongsTo("next-failure"));
+		expect("original not retired by transient read", true, new Status().belongsTo("first"));
+		int[] lookups = {0};
+		BooleanSupplier gone = watch(1234, pid -> ++lookups[0] == 1
+			? Optional.empty() : Optional.of(ProcessHandle.current()));
+		expect("original process gone", false, gone.getAsBoolean());
+		expect("no new owner after PID reuse", false, gone.getAsBoolean());
+		expect("the loader is resolved once", 1, lookups[0]);
+		expect("live watcher", true, watch(ProcessHandle.current().pid(), ProcessHandle::of).getAsBoolean());
+
 		long t0 = 1_000_000L;
 		Lifecycle life = new Lifecycle(20_000L, t0);
 		expect("building and the loader alive: stays up", null, life.tick(st("building", "Building X (1 of 2)"), true, t0 + 1000));

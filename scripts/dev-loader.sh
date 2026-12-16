@@ -131,6 +131,7 @@ PROGRESS_LOG="${DEV_LOADER_APP_LOG:-$RL_DIR/dev-loader/app.log}"
 PROGRESS_FAIL_CLOSE="${DEV_LOADER_PROGRESS_FAIL_CLOSE:-20}" # seconds the failure window stays up
 PROGRESS_PID=""
 PROGRESS_STARTED=""
+PROGRESS_ID=""
 PRINT_EXEC=""
 PRINT_RUN_INIT_SCRIPT="${DEV_LOADER_PRINT_RUN_INIT:-$SCRIPT_DIR/perf/print-run-command-init.gradle}"
 NO_PROMPT=0
@@ -1371,7 +1372,7 @@ notify() {
 
 # ------------------------------------------------------- loading window
 # The status file is the whole interface: key=value lines (state, percent, text,
-# log), rewritten whole and moved into place, so the window never reads half a
+# log and launch ID), rewritten whole and moved into place, so the window never reads half a
 # write. Values are one line: a plugin name with a newline in it cannot add a
 # key. Every function is a no-op unless the window is on, and never fatal.
 
@@ -1380,15 +1381,16 @@ progress_wanted() { { [ "$EXEC_CLIENT" = 1 ] || [ "$PROGRESS" = 1 ]; } && ! is_d
 # progress_set <state> <percent> <text>
 progress_set() {
 	[ "$PROGRESS_ON" = 1 ] || return 0
-	local text=${3//$'\n'/ }
+	local text=${3//$'\n'/ } log=${PROGRESS_LOG//$'\n'/ }
 	text=${text//$'\r'/ }
+	log=${log//$'\r'/ }
 	local attempt tmp
 	for attempt in 1 2 3; do
 		[ "$attempt" = 1 ] || sleep 0.1
 		# mv into a directory can succeed without replacing the status file.
 		[ ! -d "$PROGRESS_FILE" ] && [ ! -L "$PROGRESS_FILE" ] || break
 		tmp=$(mktemp "$PROGRESS_FILE.XXXXXX") || continue
-		if printf 'state=%s\npercent=%s\ntext=%s\nlog=%s\n' "$1" "$2" "$text" "$PROGRESS_LOG" > "$tmp" &&
+		if printf 'state=%s\npercent=%s\ntext=%s\nlog=%s\nlaunch=%s\n' "$1" "$2" "$text" "$log" "$PROGRESS_ID" > "$tmp" &&
 			mv -f "$tmp" "$PROGRESS_FILE"; then
 			return 0
 		fi
@@ -1417,10 +1419,21 @@ progress_start() {
 	mkdir -p "$STATE_DIR" || { warn "cannot prepare progress directory"; return 0; }
 	local java
 	java=$(progress_java) || { warn "no java found for the loading window; continuing without it."; return 0; }
-	# Dev.app already redirects stderr to app.log. A terminal failure
-	# needs a fresh diagnostic without clobbering a previous app log.
+	# The native writer and Java reader must agree on this launch. A
+	# plain terminal launch has no native parent to provide an ID.
+	PROGRESS_ID=${DEV_LOADER_LAUNCH_ID:-}
+	if [[ ! $PROGRESS_ID =~ ^[A-Za-z0-9-]+$ ]]; then
+		PROGRESS_ID="$$-$RANDOM-$RANDOM-$RANDOM"
+	fi
+	# The app already redirects stderr. For a terminal retry, use a
+	# fresh path even when an earlier launch had the same PID. The
+	# failure writer also uses noclobber at the time of creation.
+	PROGRESS_LOG="${DEV_LOADER_APP_LOG:-$STATE_DIR/app.log}"
 	if [ -z "${DEV_LOADER_APP_LOG:-}" ] && { [ -e "$PROGRESS_LOG" ] || [ -L "$PROGRESS_LOG" ]; }; then
-		PROGRESS_LOG="$STATE_DIR/launch-$$.log"
+		PROGRESS_LOG="$STATE_DIR/launch-$PROGRESS_ID.log"
+		while [ -e "$PROGRESS_LOG" ] || [ -L "$PROGRESS_LOG" ]; do
+			PROGRESS_LOG="$STATE_DIR/launch-$PROGRESS_ID-$RANDOM.log"
+		done
 	fi
 	PROGRESS_ON=1
 	if ! progress_set building 2 "Updating plugins"; then
@@ -1439,7 +1452,7 @@ progress_show() {
 	# which outlives the loader and goes on to become the client. Not `nohup`: it cannot
 	# run a shell function (the tests' fake java). disown keeps the shell's exit from
 	# hanging it up.
-	"$java" -Djava.awt.headless=false -Dapple.awt.UIElement=true -XX:TieredStopAtLevel=1 \
+	DEV_LOADER_PANEL_ID="$PROGRESS_ID" "$java" -Djava.awt.headless=false -Dapple.awt.UIElement=true -XX:TieredStopAtLevel=1 \
 		"$PROGRESS_SRC" "$PROGRESS_FILE" "${DOCK_ICON:-}" "${DOCK_NAME:-RuneLite Dev}" "$PROGRESS_LOG" "$PROGRESS_FAIL_CLOSE" "${DEV_LOADER_WATCH_PID:-$$}" \
 		>>"$STATE_DIR/progress-window.log" 2>&1 </dev/null &
 	PROGRESS_PID=$!
@@ -1470,13 +1483,19 @@ progress_fail() {
 		(umask 077; set -C; printf 'dev-loader: %s%s\n' "$1" "${CLIENT_LOG:+ (see $CLIENT_LOG)}" > "$PROGRESS_LOG") ||
 			warn "cannot create failure log at $PROGRESS_LOG"
 	fi
-	if progress_set failed 100 "$1"; then
-		# Gradle may fail after the neutral handoff closed the first panel.
-		# Reopen only if that process is gone and the failure was published.
-		if [ "${2:-}" = handoff ] && [ -n "$PROGRESS_PID" ] && ! kill -0 "$PROGRESS_PID" 2>/dev/null; then
-			local java
-			if java=$(progress_java); then progress_show "$java"; fi
+	# After handoff the original reader can be past its last poll even
+	# if its PID is still live. Transfer the failure to a new reader in
+	# the same atomic write. The first reader rejects this generation.
+	local replacement=""
+	if [ "${2:-}" = handoff ] && [ -n "$PROGRESS_PID" ]; then
+		if replacement=$(progress_java); then
+			PROGRESS_ID="$PROGRESS_ID-failure"
+		else
+			replacement=""
 		fi
+	fi
+	if progress_set failed 100 "$1"; then
+		if [ -n "$replacement" ]; then progress_show "$replacement"; fi
 	else
 		warn "loading window could not display the failure: $1"
 	fi

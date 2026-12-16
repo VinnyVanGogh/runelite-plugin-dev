@@ -815,6 +815,54 @@ test_terminal_failure_keeps_prior_log_intact() {
 	check "window and status agree" grep -Fq "$(progress_field log)" "$FAKE_STATE/progress.calls"
 }
 
+test_progress_handoff_transfers_failure_exactly_once() {
+	# The original reader can exit between its last handoff read and
+	# observing failure. Model that gap, a dead PID and a recycled PID.
+	local old
+	for old in delayed dead reused; do
+		check "one failure owner with $old helper" bash -c '
+			source "$1"; mode=$2
+			mkdir -p "$STATE_DIR"; PROGRESS=1
+			progress_java() { printf dummy; }
+			progress_show() {
+				printf "%s|%s\n" "${PROGRESS_ID:-}" "$PROGRESS_LOG" >> "$FAKE_STATE/list.$mode"
+				PROGRESS_PID=12345678; PROGRESS_STARTED=original
+			}
+			kill() {
+				if [ "$1" != -0 ]; then echo unexpected > "$FAKE_STATE/signal"; return 1; fi
+				[ "$mode" != dead ]
+			}
+			ps() { [ "$mode" = delayed ] && echo original || echo different; }
+			progress_start; progress_handoff
+			before=$(sed -n "s/^launch=//p" "$PROGRESS_FILE")
+			progress_fail "build failure $mode" handoff
+			after=$(sed -n "s/^launch=//p" "$PROGRESS_FILE")
+			[ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ] || exit 1
+			[ "$(grep -Fxc "$after|$PROGRESS_LOG" "$FAKE_STATE/list.$mode")" = 1 ] || exit 1
+			[ "$(wc -l < "$FAKE_STATE/list.$mode")" -eq 2 ] && [ ! -e "$FAKE_STATE/signal" ]
+		' _ "$LOADER" "$old"
+	done
+}
+
+test_progress_retry_uses_a_new_launch_and_log() {
+	check "retry and recycled terminal PID cannot reuse state or log" bash -c '
+		source "$1"; mkdir -p "$STATE_DIR"; PROGRESS=1
+		progress_java() { printf dummy; }
+		progress_show() { :; }
+		printf "older app" > "$PROGRESS_LOG"
+		printf "older pid" > "$STATE_DIR/launch-$$.log"
+		progress_start; first=$PROGRESS_LOG
+		progress_fail "first failure"
+		id=$(sed -n "s/^launch=//p" "$PROGRESS_FILE")
+		progress_start
+		[ -n "$id" ] && ! grep -Fxq "launch=$id" "$PROGRESS_FILE" || exit 1
+		progress_fail "second failure"
+		[ "$first" != "$PROGRESS_LOG" ] && grep -q "first failure" "$first" &&
+			grep -q "second failure" "$PROGRESS_LOG" &&
+			grep -q "older pid" "$STATE_DIR/launch-$$.log" && grep -q "older app" "$STATE_DIR/app.log"
+	' _ "$LOADER"
+}
+
 test_progress_timer_requires_the_original_process() {
 	check "only match a confirmed PID and start time" bash -c '
 		source "$1"
@@ -979,8 +1027,9 @@ test_progress_cancel_and_quit_are_not_failure() {
 test_progress_text_cannot_inject_lines() {
 	local f="$T/status"
 	# a plugin name is shown in the text: newlines in it must not add keys
-	DEV_LOADER_PROGRESS_FILE="$f" bash -c 'source "$1"; PROGRESS_ON=1; progress_set building 5 "$2"' x "$LOADER" $'Evil\nstate=done\r\nlog=/etc/passwd'
-	check "still exactly four lines" [ "$(wc -l < "$f" | tr -d ' ')" = 4 ]
+	DEV_LOADER_APP_LOG=$'demo\nlaunch=wrong' DEV_LOADER_PROGRESS_FILE="$f" bash -c 'source "$1"; PROGRESS_ON=1; PROGRESS_ID=fixture; progress_set building 5 "$2"' x "$LOADER" $'Evil\nstate=done\r\nlog=/etc/passwd'
+	check "exactly one line per status field" [ "$(wc -l < "$f" | tr -d ' ')" = 5 ]
+	check "launch ID stayed intact" [ "$(sed -n 's/^launch=//p' "$f")" = fixture ]
 	check "state stayed building" [ "$(sed -n 's/^state=//p' "$f")" = building ]
 	check "log was not overridden" [ "$(sed -n 's/^log=//p' "$f")" != /etc/passwd ]
 	check "the name is still shown, on one line" grep -qx 'text=Evil state=done  log=/etc/passwd' "$f"

@@ -54,7 +54,10 @@ pgrep() { return 1; } # no RuneLite is running
 gh() { return 0; }    # no open PRs
 
 # Stands in for the java that runs the loading window: records the call, shows nothing.
-fake_progress_java() { printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"; }
+fake_progress_java() {
+	printf '%s\n' "$*" >> "$FAKE_STATE/progress.calls"
+	printf '%s\n' "${DEV_LOADER_PANEL_ID:-}" >> "$FAKE_STATE/readers"
+}
 
 # Stands in for the osascript call that raises the running client's window.
 fake_activate() { echo "$*" >> "$FAKE_STATE/activated"; }
@@ -239,6 +242,18 @@ test_app_reports_failed_host_after_resolution_failure() {
 	check "resolution and fallback both ran" grep -q 'devLoaderPrintRun' "$FAKE_STATE/gradle.log"
 	check "fallback actually ran" grep -q 'run --args' "$FAKE_STATE/gradle.log"
 	check "no premature success" grep -qx 'state=handoff' "$FAKE_STATE/before-failure"
+	local old next
+	old=$(sed -n 's/^launch=//p' "$FAKE_STATE/before-failure")
+	next=$(sed -n 's/^launch=//p' "$status")
+	check "replacement has its own launch ID" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$old" "$next"
+	# The fake helper runs asynchronously after publication.
+	local poll
+	for poll in {1..30}; do
+		grep -Fqx "$next" "$FAKE_STATE/readers" 2>/dev/null && break
+		sleep 0.1
+	done
+	check "original reader" grep -Fqx "$old" "$FAKE_STATE/readers"
+	check "one recipient for failure" [ "$(grep -Fxc "$next" "$FAKE_STATE/readers")" = 1 ]
 	check "original Gradle status" [ "$rc" = 37 ]
 	check "terminal failure" grep -qx 'state=failed' "$status"
 	check "failed host and status" grep -Eq '^text=.*GIM Utilities.*37' "$status"

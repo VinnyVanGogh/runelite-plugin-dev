@@ -46,6 +46,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <uuid/uuid.h>
 
 /* JLI_Launch from OpenJDK java.base/share/native/libjli/java.h (jdk21u).
  * jboolean is unsigned char, jint is int. */
@@ -73,6 +74,8 @@ static pthread_mutex_t g_publish_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_published;
 static int g_window_seen;
 static int g_observation_ended;
+static int g_observed_absence;
+static char g_launch_id[37];
 
 /* Only replace an existing panel file. A failed write leaves the old state
  * readable and the terminal decision available for a later attempt. */
@@ -104,7 +107,7 @@ static int progress_write(const char *state, const char *text) {
 		err = errno;
 		close(fd);
 	} else {
-		if (fprintf(f, "state=%s\npercent=100\ntext=%s\n", state, text) < 0) err = errno;
+		if (fprintf(f, "state=%s\npercent=100\ntext=%s\nlaunch=%s\n", state, text, g_launch_id) < 0) err = errno;
 		if (fclose(f) != 0 && !err) err = errno;
 	}
 	if (!err && rename(tmp, g_progress) == 0) return 1;
@@ -135,7 +138,8 @@ static void report_terminal(int seen) {
 	for (int attempt = 0; attempt < 3; attempt++) {
 		if (attempt) usleep(100000);
 		pthread_mutex_lock(&g_publish_lock);
-		if (!seen && g_observation_ended && !g_window_seen) {
+		if (!seen && !g_window_seen && (g_observation_ended || !g_observed_absence)) {
+			if (!g_observation_ended && !g_published) progress_retry("handoff", "Starting RuneLite");
 			pthread_mutex_unlock(&g_publish_lock);
 			return;
 		}
@@ -150,11 +154,12 @@ static void report_terminal(int seen) {
 	}
 }
 
-/* True when this process owns an on-screen, normal-layer window. */
-static int own_window_exists(void) {
+/* CoreGraphics returns NULL when observation is unavailable. Only a
+ * successful query can establish absence of a normal-layer window. */
+static int query_window(void) {
 	CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
 	int found = 0;
-	if (list == NULL) return 0;
+	if (list == NULL) return -1;
 	CFIndex n = CFArrayGetCount(list);
 	for (CFIndex i = 0; i < n && !found; i++) {
 		CFDictionaryRef w = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);
@@ -169,11 +174,28 @@ static int own_window_exists(void) {
 	return found;
 }
 
+/* Record the result before exit can win the race to publish it. No
+ * sleeping or retrying while a query is in flight. */
+static int own_window_exists(void) {
+	pthread_mutex_lock(&g_publish_lock);
+	int result = query_window();
+	if (result > 0) g_window_seen = 1;
+	else if (result == 0) g_observed_absence = 1;
+	else {
+		g_observation_ended = 1;
+		if (!g_published && !g_window_seen) progress_retry("handoff", "Starting RuneLite");
+	}
+	pthread_mutex_unlock(&g_publish_lock);
+	return result;
+}
+
 /* Polls for the client's first window; the window closes itself after 60 s anyway. */
 static void *watch_for_window(void *arg) {
 	(void)arg;
 	for (int i = 0; i < 240; i++) {
-		if (own_window_exists()) {
+		int result = own_window_exists();
+		if (result < 0) return NULL;
+		if (result > 0) {
 			report_terminal(1);
 			return NULL;
 		}
@@ -265,6 +287,14 @@ int main(int argc, char **argv) {
 
 	char pid[32];
 	snprintf(pid, sizeof pid, "%d", (int)getpid());
+	uuid_t launch;
+	uuid_generate_random(launch);
+	uuid_unparse_lower(launch, g_launch_id);
+	if (setenv("DEV_LOADER_LAUNCH_ID", g_launch_id, 1) != 0) {
+		logmsg("cannot set launch identifier", strerror(errno));
+		unlink(out);
+		return 1;
+	}
 	setenv("DEV_LOADER_WATCH_PID", pid, 1);
 	setenv("DEV_APP_PRINT_EXEC", out, 1);
 
@@ -284,6 +314,7 @@ int main(int argc, char **argv) {
 	}
 	unsetenv("DEV_APP_PRINT_EXEC");
 	unsetenv("DEV_LOADER_WATCH_PID");
+	unsetenv("DEV_LOADER_LAUNCH_ID");
 
 	/* Read the command. Empty: the loader ran the client itself (fallback) or
 	 * a session was already running; either way, we are done. */
