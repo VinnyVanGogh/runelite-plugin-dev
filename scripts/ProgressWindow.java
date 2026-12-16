@@ -44,8 +44,9 @@ import javax.swing.UIManager;
  *
  * It only reads. The loader rewrites <status file> at every step:
  *
- *   state=building|handoff|done|failed   percent=0..100   text=one line
+ *   state=building|handoff|done|failed|cancelled   percent=0..100   text=one line
  *
+ * Missing or unrecognized status gets five seconds to recover. Cancelling closes quietly.
  * building: the text and the bar. done: closes. failed: the text (the failing plugin) and a
  * "Show log" button that opens only the log argument supplied at launch. The window closes
  * after <fail-close seconds>. A fallback exec has no watcher. On handoff, briefly allow a
@@ -67,7 +68,7 @@ public class ProgressWindow {
 
 	/** What the status file says. */
 	static final class Status {
-		String state = "building";
+		String state = "unavailable";
 		int percent = 0;
 		String text = "";
 	}
@@ -84,7 +85,9 @@ public class ProgressWindow {
 			String val = line.substring(i + 1);
 			switch (key) {
 				case "state":
-					s.state = val.trim();
+					String state = val.trim();
+					s.state = List.of("building", "handoff", "done", "failed", "cancelled").contains(state)
+						? state : "unavailable";
 					break;
 				case "percent":
 					try {
@@ -105,9 +108,10 @@ public class ProgressWindow {
 
 	static Status read(Path file) {
 		try {
+			if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return new Status();
 			return parse(Files.readAllLines(file, StandardCharsets.UTF_8));
 		} catch (IOException | RuntimeException e) {
-			return new Status(); // not there yet, or being replaced: the next tick sees it
+			return new Status();
 		}
 	}
 
@@ -115,6 +119,7 @@ public class ProgressWindow {
 	static final class Lifecycle {
 		static final long HANDOFF_MS = 1_000L;
 		static final long STARTING_MS = 60_000L;
+		static final long UNAVAILABLE_MS = 5_000L;
 		static final long BACKSTOP_MS = 30 * 60_000L;
 		static final int DEAD_POLLS = 3;
 		final long failCloseMs;
@@ -122,6 +127,7 @@ public class ProgressWindow {
 		long failedAt = 0;
 		long startingAt = 0;
 		long handoffAt = -1;
+		long unavailableAt = -1;
 		int deadPolls = 0;
 
 		Lifecycle(long failCloseMs, long now) {
@@ -131,6 +137,14 @@ public class ProgressWindow {
 
 		/** @return why the window should close now, or null to stay up */
 		String tick(Status s, boolean loaderAlive, long now) {
+			if ("unavailable".equals(s.state)) {
+				if (unavailableAt < 0) unavailableAt = now;
+				return now - unavailableAt >= UNAVAILABLE_MS ? "progress status unavailable" : null;
+			}
+			unavailableAt = -1;
+			if ("cancelled".equals(s.state)) {
+				return "launch cancelled";
+			}
 			if ("done".equals(s.state)) {
 				return "the loader started the client";
 			}
@@ -337,7 +351,7 @@ public class ProgressWindow {
 			final Lifecycle life = new Lifecycle(failMs, System.currentTimeMillis());
 			Timer timer = new Timer(250, e -> {
 				Status s = read(statusFile);
-				content.apply(s, title, frame);
+			if (!"unavailable".equals(s.state)) content.apply(s, title, frame);
 				String why = life.tick(s, watchPid <= 0 || alive(watchPid), System.currentTimeMillis());
 				if (why != null) {
 					System.out.println("ProgressWindow: closing: " + why);
@@ -473,7 +487,17 @@ public class ProgressWindow {
 		});
 		expect("parse: percent is clamped", 100, parse(List.of("percent=250")).percent);
 		expect("parse: a bad percent keeps the default", 0, parse(List.of("percent=abc")).percent);
-		expect("a missing status file reads as the defaults", "building", read(Paths.get("/nonexistent/status")).state);
+		Status missing = read(Paths.get("/nonexistent/status"));
+		expect("empty status", "unavailable", parse(List.of()).state);
+		expect("bad state", "unavailable", parse(List.of("state=other")).state);
+		expect("cancellation recognized", "cancelled", parse(List.of("state=cancelled")).state);
+		expect("a missing status is not a new build", "unavailable", missing.state);
+		life = new Lifecycle(20_000L, t0);
+		expect("transient read error tolerated", null, life.tick(missing, true, t0));
+		expect("valid poll recovers", null, life.tick(st("building", "Build"), true, t0 + 250));
+		expect("next outage starts a new grace period", null, life.tick(missing, true, t0 + 6000));
+		expect("unreadable status closes promptly", "progress status unavailable", life.tick(missing, true, t0 + 12_000));
+		expect("clean cancellation dismisses", "launch cancelled", life.tick(st("cancelled", "Cancelled"), false, t0));
 	}
 
 	public static void main(String[] a) throws Exception {

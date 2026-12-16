@@ -454,7 +454,11 @@ wait_for_client_exit() { # the client saves its profile on the way out; restore 
 on_exit() {
 	local rc=$?
 	trap - EXIT INT TERM
-	progress_fail "The loader stopped before the client started (status $rc)."
+	if [ "$rc" -eq 0 ]; then
+		progress_set cancelled 100 "Launch cancelled"
+	else
+		progress_fail "The loader stopped before the client started (status $rc)."
+	fi
 	stop_perf_live
 	if [ "$CLEANUP_ARMED" = 2 ]; then # --install-only: only temporary worktrees to drop
 		remove_worktrees
@@ -1378,10 +1382,20 @@ progress_set() {
 	[ "$PROGRESS_ON" = 1 ] || return 0
 	local text=${3//$'\n'/ }
 	text=${text//$'\r'/ }
-	{
-		printf 'state=%s\npercent=%s\ntext=%s\nlog=%s\n' "$1" "$2" "$text" "$PROGRESS_LOG"
-	} > "$PROGRESS_FILE.tmp" 2>/dev/null && mv -f "$PROGRESS_FILE.tmp" "$PROGRESS_FILE" 2>/dev/null || true
-	return 0
+	local attempt tmp
+	for attempt in 1 2 3; do
+		[ "$attempt" = 1 ] || sleep 0.1
+		# mv into a directory can succeed without replacing the status file.
+		[ ! -d "$PROGRESS_FILE" ] && [ ! -L "$PROGRESS_FILE" ] || break
+		tmp=$(mktemp "$PROGRESS_FILE.XXXXXX") || continue
+		if printf 'state=%s\npercent=%s\ntext=%s\nlog=%s\n' "$1" "$2" "$text" "$PROGRESS_LOG" > "$tmp" &&
+			mv -f "$tmp" "$PROGRESS_FILE"; then
+			return 0
+		fi
+		rm -f "$tmp"
+	done
+	warn "could not publish progress ($1) to $PROGRESS_FILE"
+	return 1
 }
 
 # progress_java: the java that runs the window (a JDK 11+: it runs the .java file itself).
@@ -1400,11 +1414,14 @@ progress_java() {
 # progress_start: write the first line, then start the window on it.
 progress_start() {
 	progress_wanted || return 0
-	mkdir -p "$STATE_DIR" 2>/dev/null || return 0
-	PROGRESS_ON=1
-	progress_set building 2 "Updating plugins"
+	mkdir -p "$STATE_DIR" || { warn "cannot prepare progress directory"; return 0; }
 	local java
 	java=$(progress_java) || { warn "no java found for the loading window; continuing without it."; return 0; }
+	PROGRESS_ON=1
+	if ! progress_set building 2 "Updating plugins"; then
+		PROGRESS_ON=0
+		return 0
+	fi
 	# UIElement: no Dock icon of its own (the client owns the Dock icon). headless=false
 	# in case JAVA_TOOL_OPTIONS says otherwise. The last argument is the PID the window
 	# watches: it closes itself when that process is gone without a word. That is this
@@ -1439,8 +1456,8 @@ progress_same_process() {
 # (stuck, or never read the file) must not be left behind.
 progress_fail() {
 	[ "$PROGRESS_ON" = 1 ] || return 0
-	progress_set failed 100 "$1"
-	PROGRESS_ON=0 # the failed line stays until the window closes itself
+	progress_set failed 100 "$1" || warn "loading window could not display the failure: $1"
+	PROGRESS_ON=0
 	printf 'dev-loader: log: %s\n' "$PROGRESS_LOG" >&2
 	local pid=${PROGRESS_PID:-} started=${PROGRESS_STARTED:-}
 	[ -n "$pid" ] || return 0

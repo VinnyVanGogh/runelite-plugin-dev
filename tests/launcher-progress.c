@@ -3,13 +3,35 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <unistd.h>
+#include <CoreGraphics/CoreGraphics.h>
+
+/* The real watch loop sees just one synthetic layer-zero window for this PID. */
+static int probes, rename_attempts, reject_first;
+static CFArrayRef visible_window(void) {
+	assert(++probes == 1);
+	int pid = (int)getpid(), layer = 0;
+	CFNumberRef p = CFNumberCreate(NULL, kCFNumberIntType, &pid);
+	CFNumberRef l = CFNumberCreate(NULL, kCFNumberIntType, &layer);
+	const void *keys[] = { kCGWindowOwnerPID, kCGWindowLayer };
+	const void *values[] = { p, l };
+	CFDictionaryRef w = CFDictionaryCreate(NULL, keys, values, 2,
+	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	const void *windows[] = { w };
+	CFArrayRef result = CFArrayCreate(NULL, windows, 1, &kCFTypeArrayCallBacks);
+	CFRelease(w);
+	CFRelease(l);
+	CFRelease(p);
+	return result;
+}
 
 static int block_rename, entered, release_writer, fail_rename, fail_close;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 
 static int controlled_rename(const char *src, const char *dest) {
-	if (fail_rename) {
+	rename_attempts++;
+	if (fail_rename || (reject_first && rename_attempts == 1)) {
 		errno = EIO;
 		return -1;
 	}
@@ -33,7 +55,9 @@ static int controlled_close(FILE *f) {
 #define main launcher_main
 #define rename controlled_rename
 #define fclose controlled_close
+#define CGWindowListCopyWindowInfo(options, id) visible_window()
 #include "../scripts/dev-app/launcher.c"
+#undef CGWindowListCopyWindowInfo
 #undef main
 #undef rename
 #undef fclose
@@ -59,7 +83,7 @@ static void *exiting(void *unused) {
 
 static void race(int success_first) {
 	pthread_t first, second;
-	g_published = 0;
+	g_published = g_window_seen = 0;
 	entered = release_writer = 0;
 	block_rename = 1;
 	assert(!pthread_create(&first, NULL, success_first ? window : exiting, NULL));
@@ -110,8 +134,19 @@ int main(int argc, char **argv) {
 	assert(!g_published);
 	expect_state("state=failed\n");
 	fail_rename = 0;
-	report_terminal(1);
-	assert(g_published);
+	rename_attempts = g_window_seen = 0;
+	reject_first = 1;
+	watch_for_window(NULL);
+	assert(g_published && rename_attempts == 2);
+	expect_state("state=done\n");
+	reject_first = 0;
+	probes = rename_attempts = g_published = g_window_seen = 0;
+	fail_rename = 1;
+	watch_for_window(NULL);
+	assert(!g_published && rename_attempts == 3);
+	fail_rename = 0;
+	at_exit_report();
+	assert(g_published && rename_attempts == 4);
 	expect_state("state=done\n");
 	race(1);
 	race(0);

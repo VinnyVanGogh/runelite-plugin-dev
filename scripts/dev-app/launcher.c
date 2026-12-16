@@ -71,6 +71,7 @@ static void logmsg(const char *msg, const char *detail) {
 static char g_progress[PATH_MAX]; /* the window's status file; empty if unknown */
 static pthread_mutex_t g_publish_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_published;
+static int g_window_seen;
 
 /* Only replace an existing panel file. A failed write leaves the old state
  * readable and the terminal decision available for a later attempt. */
@@ -111,15 +112,21 @@ static int progress_write(const char *state, const char *text) {
 	return 0;
 }
 
-/* The VM can call exit while the watcher is publishing. Only the first
- * successful replace counts, and exit must wait for it to finish. */
+/* The VM can exit during a write or between retries. Remember what the
+ * watcher saw even if the filesystem never accepted its first report. */
 static void report_terminal(int seen) {
-	pthread_mutex_lock(&g_publish_lock);
-	if (!g_published) {
-		g_published = seen ? progress_write("done", "RuneLite is up")
-		                   : progress_write("failed", "RuneLite exited before its window appeared.");
+	for (int attempt = 0; attempt < 3; attempt++) {
+		if (attempt) usleep(100000);
+		pthread_mutex_lock(&g_publish_lock);
+		if (!g_published) {
+			if (seen) g_window_seen = 1;
+			g_published = g_window_seen ? progress_write("done", "RuneLite is up")
+			                            : progress_write("failed", "RuneLite exited before its window appeared.");
+		}
+		int published = g_published;
+		pthread_mutex_unlock(&g_publish_lock);
+		if (published) return;
 	}
-	pthread_mutex_unlock(&g_publish_lock);
 }
 
 /* True when this process owns an on-screen, normal-layer window. */

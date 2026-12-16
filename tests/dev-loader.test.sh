@@ -899,6 +899,69 @@ test_loader_killed_silently_leaves_no_window_process() {
 	check "window noticed the watched process is gone" wait_for 10 test -s "$FAKE_STATE/progress.closed"
 }
 
+test_progress_skips_stale_or_unwritable_start() {
+	local f="$RL/dev-loader/progress" out
+	mkdir -p "$RL/dev-loader"
+	printf 'state=done\n' > "$f"
+	out=$(bash -c '
+		source "$1"
+		PROGRESS=1
+		mv() { echo reject >>"$FAKE_STATE/rejected"; return 1; }
+		progress_start
+		[ "$PROGRESS_ON" = 0 ] && [ -z "$PROGRESS_PID" ]
+	' _ "$LOADER" 2>&1) || fail "$CURRENT: started a window on stale done"
+	check "bounded replacement attempts" [ "$(wc -l < "$FAKE_STATE/rejected")" -eq 3 ]
+	check "publication warning" contains "$out" "progress"
+	check "no window launched" [ ! -e "$FAKE_STATE/progress.calls" ]
+	if compgen -G "$f.*" >/dev/null; then fail "$CURRENT: leaked temporary file"; fi
+	mkdir "$T/directory"
+	check "directory is not a valid status file" env DEV_LOADER_PROGRESS_FILE="$T/directory" bash -c '
+		source "$1"; PROGRESS=1; progress_start
+		[ "$PROGRESS_ON" = 0 ] && [ -z "$PROGRESS_PID" ]
+	' _ "$LOADER"
+	check "nothing moved into directory" [ -z "$(ls -A "$T/directory")" ]
+}
+
+test_progress_retries_terminal_and_preserves_siblings() {
+	local f="$RL/dev-loader/progress"
+	mkdir -p "$RL/dev-loader"
+	printf 'state=building\n' > "$f"
+	printf 'keep\n' > "$f.tmp"
+	check "retry publishes failure" bash -c '
+		source "$1"
+		PROGRESS_ON=1
+		mv() {
+			if [ ! -e "$FAKE_STATE/rejected" ]; then touch "$FAKE_STATE/rejected"; return 1; fi
+			command mv "$@"
+		}
+		progress_fail "plugin failed"
+	' _ "$LOADER"
+	check "failure delivered" [ "$(progress_field state)" = failed ]
+	check "unrelated file untouched" grep -qx keep "$f.tmp"
+	check "missing directory reported" env DEV_LOADER_PROGRESS_FILE="$T/missing/progress" bash -c '
+		source "$1"; PROGRESS_ON=1
+		! progress_set failed 100 "missing"
+	' _ "$LOADER"
+}
+
+test_progress_cancel_and_quit_are_not_failure() {
+	make_unmerged_fixture
+	local out
+	out=$(loader --progress --fast </dev/null) || fail "$CURRENT: picker cancellation failed"
+	check "picker dismissed" [ "$(progress_field state)" = cancelled ]
+	check "no picker failure log" lacks "$out" "dev-loader: log:"
+	out=$(printf 'q\n' | loader --plugins group-ironman --progress --fast) || fail "$CURRENT: quit failed"
+	check "explicit quit dismissed" [ "$(progress_field state)" = cancelled ]
+	check "no quit failure log" lacks "$out" "dev-loader: log:"
+	check "no build" [ ! -s "$FAKE_STATE/gradle.log" ]
+	check "no delayed signal scheduled" bash -c '
+		source "$1"; PROGRESS_ON=1; PROGRESS_PID=12345678; PROGRESS_STARTED=fixture
+		progress_fail() { touch "$FAKE_STATE/scheduled"; }
+		trap on_exit EXIT; exit 0
+	' _ "$LOADER"
+	check "no failure timer" [ ! -e "$FAKE_STATE/scheduled" ]
+}
+
 test_progress_text_cannot_inject_lines() {
 	local f="$T/status"
 	# a plugin name is shown in the text: newlines in it must not add keys
