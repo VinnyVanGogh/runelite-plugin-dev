@@ -3,13 +3,16 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <CoreGraphics/CoreGraphics.h>
 
 /* The real watch loop sees just one synthetic layer-zero window for this PID. */
-static int probes, rename_attempts, reject_first;
+static int probes, rename_attempts, reject_first, reject_nth, hidden;
 static CFArrayRef visible_window(void) {
-	assert(++probes == 1);
+	probes++;
+	if (hidden) return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+	assert(probes == 1);
 	int pid = (int)getpid(), layer = 0;
 	CFNumberRef p = CFNumberCreate(NULL, kCFNumberIntType, &pid);
 	CFNumberRef l = CFNumberCreate(NULL, kCFNumberIntType, &layer);
@@ -31,7 +34,7 @@ static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 
 static int controlled_rename(const char *src, const char *dest) {
 	rename_attempts++;
-	if (fail_rename || (reject_first && rename_attempts == 1)) {
+	if (fail_rename || (reject_first && rename_attempts == 1) || rename_attempts == reject_nth) {
 		errno = EIO;
 		return -1;
 	}
@@ -52,12 +55,21 @@ static int controlled_close(FILE *f) {
 	return EOF;
 }
 
+/* Exercise a missing thread and an exhausted observer without the desktop
+ * or a minute-long wait. Keep the test's real race threads below. */
+static void (*on_exit_callback)(void);
+#define atexit(fn) (on_exit_callback = (fn), 0)
+#define pthread_create(thread, attrs, fn, arg) ((void)(thread), (void)(attrs), (void)(fn), (void)(arg), EAGAIN)
+#define usleep(usec) ((void)(usec))
 #define main launcher_main
 #define rename controlled_rename
 #define fclose controlled_close
 #define CGWindowListCopyWindowInfo(options, id) visible_window()
 #include "../scripts/dev-app/launcher.c"
 #undef CGWindowListCopyWindowInfo
+#undef usleep
+#undef pthread_create
+#undef atexit
 #undef main
 #undef rename
 #undef fclose
@@ -114,6 +126,29 @@ static void fallback(char *exe, int expected, const char *state) {
 	expect_state(state);
 }
 
+static void observation_ended(int no_thread) {
+	pid_t pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		g_published = g_window_seen = probes = rename_attempts = 0;
+		hidden = 1;
+		assert(progress_write("building", "Starting RuneLite"));
+		if (no_thread) {
+			start_window_watch();
+			assert(on_exit_callback);
+			on_exit_callback();
+		} else {
+			watch_for_window(NULL);
+			assert(probes == 240);
+			at_exit_report();
+		}
+		expect_state("state=handoff\n");
+		_exit(0);
+	}
+	int status;
+	assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 int main(int argc, char **argv) {
 	assert(argc == 2 && chdir(argv[1]) == 0);
 	alarm(15); /* turn a stuck writer into a failed test */
@@ -124,6 +159,17 @@ int main(int argc, char **argv) {
 	assert(f && fprintf(f, "state=building\n") > 0 && fclose(f) == 0);
 	fallback("/usr/bin/true", 0, "state=handoff\n");
 	fallback("./missing-java", 1, "state=failed\n");
+	/* Each child inherits the initial failed file. Reject one atomic
+	 * replacement at handoff, then the first failure after handoff. */
+	rename_attempts = 0;
+	reject_nth = 1;
+	fallback("/usr/bin/true", 0, "state=handoff\n");
+	reject_nth = 2;
+	fallback("./missing-java", 1, "state=failed\n");
+	reject_nth = 0;
+	observation_ended(0);
+	observation_ended(1);
+	assert(progress_write("failed", "previous state"));
 	fail_close = 1;
 	report_terminal(1);
 	assert(!g_published);

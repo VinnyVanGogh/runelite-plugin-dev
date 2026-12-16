@@ -66,7 +66,14 @@ fake_gradlew() {
 	for a in "$@"; do
 		case "$a" in
 		jar) mkdir -p build/libs; printf 'jar from %s\n' "$PWD" > build/libs/plugin.jar ;;
-		run) [ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run" ;;
+		devLoaderPrintRun) [ -f "$FAKE_STATE/host-fail" ] && return 29 ;;
+		run)
+			if [ -f "$FAKE_STATE/host-fail" ]; then
+				cp "$HOME/.runelite/dev-loader/progress" "$FAKE_STATE/before-failure"
+				printf '%s\n' "fixture host compilation error" >&2
+				return 37
+			fi
+			[ -f "$FAKE_STATE/on-run" ] && bash "$FAKE_STATE/on-run" ;;
 		esac
 	done
 	return 0
@@ -213,14 +220,31 @@ test_app_launch_shows_loading_window_with_the_bundle_icon() {
 	# Contents/MacOS/runelite-dev is the native launcher (Mach-O) when clang is here, so
 	# run what it runs: Contents/Resources/run.sh, as the launcher does, with the file the
 	# loader writes the java command to. Fake Gradle cannot resolve the run command, so the
-	# loader falls back to `gradlew run` and the window is told done before it.
+	# loader falls back to `gradlew run` without a native window observer.
 	DEV_APP_PRINT_EXEC="$T/exec.cmd" DEV_APP_REPO="$REPO" bash "$APP/Contents/Resources/run.sh" </dev/null >/dev/null 2>&1
 	local c
 	c=$(cat "$FAKE_STATE/progress.calls" 2>/dev/null)
 	check "window started once" [ "$(grep -c 'ProgressWindow.java' "$FAKE_STATE/progress.calls")" = 1 ]
-	check "status file ends state=done (before the loader exited)" grep -qx 'state=done' "$RL/dev-loader/progress"
+	check "status ends with unobserved handoff" grep -qx 'state=handoff' "$RL/dev-loader/progress"
 	check "window got the bundle icon" bash -c '[[ "$1" == *"RuneLite Dev.app/Contents/Resources/icon.icns"* ]]' _ "$c"
 	check "window titled RuneLite Dev" bash -c '[[ "$1" == *"RuneLite Dev"* ]]' _ "$c"
+}
+
+test_app_reports_failed_host_after_resolution_failure() {
+	two_plugins
+	build_app
+	: > "$FAKE_STATE/host-fail"
+	local rc=0 log="$RL/dev-loader/app.log" status="$RL/dev-loader/progress"
+	DEV_APP_PRINT_EXEC="$T/exec.cmd" DEV_APP_REPO="$REPO" bash "$APP/Contents/Resources/run.sh" </dev/null >/dev/null 2>&1 || rc=$?
+	check "resolution and fallback both ran" grep -q 'devLoaderPrintRun' "$FAKE_STATE/gradle.log"
+	check "fallback actually ran" grep -q 'run --args' "$FAKE_STATE/gradle.log"
+	check "no premature success" grep -qx 'state=handoff' "$FAKE_STATE/before-failure"
+	check "original Gradle status" [ "$rc" = 37 ]
+	check "terminal failure" grep -qx 'state=failed' "$status"
+	check "failed host and status" grep -Eq '^text=.*GIM Utilities.*37' "$status"
+	check "shows current application log" grep -Fqx "log=$log" "$status"
+	check "log contains this host failure" grep -Eq 'GIM Utilities.*37' "$log"
+	check "writes no Java command" [ ! -s "$T/exec.cmd" ]
 }
 
 # The window is Java, which cannot read .icns: the bundle carries icon.png beside it.

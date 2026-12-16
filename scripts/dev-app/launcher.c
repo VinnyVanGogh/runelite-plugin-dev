@@ -26,9 +26,9 @@
  *   - state=done once this process owns an on-screen window (the client's first one,
  *     splash included), found with CGWindowListCopyWindowInfo; no permission is needed
  *     for the owner pid and layer;
- *   - state=failed if the process exits before that happened (the JVM could not start).
- * Only the exec fallback has no window watcher. It reports a handoff, never a
- * detected client, and replaces that with failed if exec returns.
+ *   - state=failed if the process exits while still waiting for a window.
+ * An unavailable or expired observer and the exec fallback report a neutral
+ * handoff. A failed exec can still replace the handoff with a failure.
  * Nothing is written when there is no status file, i.e. no window was started.
  */
 #include <CoreFoundation/CoreFoundation.h>
@@ -72,6 +72,7 @@ static char g_progress[PATH_MAX]; /* the window's status file; empty if unknown 
 static pthread_mutex_t g_publish_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_published;
 static int g_window_seen;
+static int g_observation_ended;
 
 /* Only replace an existing panel file. A failed write leaves the old state
  * readable and the terminal decision available for a later attempt. */
@@ -112,12 +113,32 @@ static int progress_write(const char *state, const char *text) {
 	return 0;
 }
 
+/* Handoff is not terminal. Retry it and any subsequent exec failure
+ * independently so a transient atomic-rename error cannot hide either. */
+static void progress_retry(const char *state, const char *text) {
+	for (int attempt = 0; attempt < 3; attempt++) {
+		if (attempt) usleep(100000);
+		if (progress_write(state, text)) return;
+	}
+}
+
+static void end_observation(void) {
+	pthread_mutex_lock(&g_publish_lock);
+	g_observation_ended = 1;
+	if (!g_published && !g_window_seen) progress_retry("handoff", "Starting RuneLite");
+	pthread_mutex_unlock(&g_publish_lock);
+}
+
 /* The VM can exit during a write or between retries. Remember what the
  * watcher saw even if the filesystem never accepted its first report. */
 static void report_terminal(int seen) {
 	for (int attempt = 0; attempt < 3; attempt++) {
 		if (attempt) usleep(100000);
 		pthread_mutex_lock(&g_publish_lock);
+		if (!seen && g_observation_ended && !g_window_seen) {
+			pthread_mutex_unlock(&g_publish_lock);
+			return;
+		}
 		if (!g_published) {
 			if (seen) g_window_seen = 1;
 			g_published = g_window_seen ? progress_write("done", "RuneLite is up")
@@ -158,10 +179,11 @@ static void *watch_for_window(void *arg) {
 		}
 		usleep(250000);
 	}
+	end_observation();
 	return NULL;
 }
 
-/* The process is ending: if the client never showed a window, say so. */
+/* A late quit after observation ended says nothing about startup. */
 static void at_exit_report(void) {
 	report_terminal(0);
 }
@@ -178,16 +200,16 @@ static void start_window_watch(void) {
 	}
 	if (err) {
 		logmsg("cannot start the window watcher", strerror(err));
-		progress_write("handoff", "Starting RuneLite");
+		end_observation();
 	}
 }
 
 /* A successful exec keeps the watched PID but replaces this program. */
 static int exec_java(char **args) {
-	progress_write("handoff", "Starting RuneLite");
+	progress_retry("handoff", "Starting RuneLite");
 	execv(args[0], args);
 	logmsg("exec java failed", strerror(errno));
-	progress_write("failed", "Could not start the Java runtime.");
+	progress_retry("failed", "Could not start the Java runtime.");
 	return 1;
 }
 

@@ -1417,11 +1417,21 @@ progress_start() {
 	mkdir -p "$STATE_DIR" || { warn "cannot prepare progress directory"; return 0; }
 	local java
 	java=$(progress_java) || { warn "no java found for the loading window; continuing without it."; return 0; }
+	# Dev.app already redirects stderr to app.log. A terminal failure
+	# needs a fresh diagnostic without clobbering a previous app log.
+	if [ -z "${DEV_LOADER_APP_LOG:-}" ] && { [ -e "$PROGRESS_LOG" ] || [ -L "$PROGRESS_LOG" ]; }; then
+		PROGRESS_LOG="$STATE_DIR/launch-$$.log"
+	fi
 	PROGRESS_ON=1
 	if ! progress_set building 2 "Updating plugins"; then
 		PROGRESS_ON=0
 		return 0
 	fi
+	progress_show "$java"
+}
+
+progress_show() {
+	local java=$1
 	# UIElement: no Dock icon of its own (the client owns the Dock icon). headless=false
 	# in case JAVA_TOOL_OPTIONS says otherwise. The last argument is the PID the window
 	# watches: it closes itself when that process is gone without a word. That is this
@@ -1456,7 +1466,20 @@ progress_same_process() {
 # (stuck, or never read the file) must not be left behind.
 progress_fail() {
 	[ "$PROGRESS_ON" = 1 ] || return 0
-	progress_set failed 100 "$1" || warn "loading window could not display the failure: $1"
+	if [ -z "${DEV_LOADER_APP_LOG:-}" ] && [ ! -e "$PROGRESS_LOG" ] && [ ! -L "$PROGRESS_LOG" ]; then
+		(umask 077; set -C; printf 'dev-loader: %s%s\n' "$1" "${CLIENT_LOG:+ (see $CLIENT_LOG)}" > "$PROGRESS_LOG") ||
+			warn "cannot create failure log at $PROGRESS_LOG"
+	fi
+	if progress_set failed 100 "$1"; then
+		# Gradle may fail after the neutral handoff closed the first panel.
+		# Reopen only if that process is gone and the failure was published.
+		if [ "${2:-}" = handoff ] && [ -n "$PROGRESS_PID" ] && ! kill -0 "$PROGRESS_PID" 2>/dev/null; then
+			local java
+			if java=$(progress_java); then progress_show "$java"; fi
+		fi
+	else
+		warn "loading window could not display the failure: $1"
+	fi
 	PROGRESS_ON=0
 	printf 'dev-loader: log: %s\n' "$PROGRESS_LOG" >&2
 	local pid=${PROGRESS_PID:-} started=${PROGRESS_STARTED:-}
@@ -1469,7 +1492,9 @@ progress_fail() {
 	disown $! 2>/dev/null || true
 }
 
-progress_done() { progress_set done 100 "Starting RuneLite"; PROGRESS_ON=0; }
+# Without a window observer we can only confirm handoff. Leave failure
+# reporting armed if exec returns or the Gradle fallback fails.
+progress_handoff() { progress_set handoff 92 "Starting RuneLite"; }
 
 # Detached watcher for --exec. The EXIT trap that normally puts everything back
 # dies with the exec, so a separate process waits for the client PID (the same
@@ -1555,7 +1580,7 @@ exec_client() {
 		warn "--print-exec: could not write $PRINT_EXEC; using ./gradlew run."
 		return 1
 	fi
-	progress_done # this process becomes the client: nothing is left to watch it, so close the window now
+	progress_handoff
 	start_exec_watcher
 	shopt -s execfail
 	if [ -n "$CLIENT_LOG" ]; then
@@ -1615,7 +1640,7 @@ launch() {
 			exec_client "$args" "${gradle_args[@]}" # returns only when it could not exec
 		fi
 	fi
-	progress_done # not exec'd (terminal mode, --progress, or the exec fell back): the client starts now
+	progress_handoff
 	start_perf_live
 	if is_dry; then
 		if [ "$PERF" = 1 ]; then
@@ -1630,6 +1655,13 @@ launch() {
 		[ "$rc" -ne 0 ] && warn "dev client exited with status $rc (see $CLIENT_LOG)"
 	else
 		run_gradle "${P_SRC[0]}" "${gradle_args[@]}" || rc=$?
+	fi
+	if [ "$rc" -ne 0 ]; then
+		local message="${P_NAME[0]}: Gradle run failed (status $rc)"
+		warn "$message"
+		progress_fail "$message" handoff
+	else
+		PROGRESS_ON=0
 	fi
 	finish_perf
 	return "$rc"

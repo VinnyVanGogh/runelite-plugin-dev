@@ -135,6 +135,7 @@ LOG="$STATE_DIR/app.log"
 LOCK="$STATE_DIR/pid"
 mkdir -p "$STATE_DIR"
 exec </dev/null >>"$LOG" 2>&1
+export DEV_LOADER_APP_LOG="${DEV_LOADER_APP_LOG:-$LOG}"
 printf '\n=== %s: RuneLite Dev.app launched ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"
 
 activate() { # activate <pid...>: bring those processes' windows to the front

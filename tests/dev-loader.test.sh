@@ -710,7 +710,7 @@ test_window_started_in_exec_mode_with_status_file() {
 	wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
-test_status_file_steps_in_order_and_done_before_exec() {
+test_status_file_steps_in_order_and_handoff_before_exec() {
 	two_plugins
 	make_fake_java
 	loader --plugins group-ironman,combat-vitals --fast --no-prompt --exec </dev/null >/dev/null
@@ -723,9 +723,9 @@ test_status_file_steps_in_order_and_done_before_exec() {
 	for p in $pcts; do [ "$p" -ge "$prev" ] 2>/dev/null || ok=0; prev=$p; done
 	check "percent never goes backwards ($pcts)" [ "$ok" = 1 ]
 	check "percent stays 0..100" [ "$prev" -le 100 ]
-	# plain --exec: this process becomes the client, nothing is left to watch it, so done goes first
-	check "java saw state=done (written just before exec)" grep -qx 'state=done' "$FAKE_STATE/java.progress"
-	check "done is 100 percent" grep -qx 'percent=100' "$FAKE_STATE/java.progress"
+	# No window observer survives exec. Only publish a neutral handoff.
+	check "java saw handoff, not window detection" grep -qx 'state=handoff' "$FAKE_STATE/java.progress"
+	check "handoff is not a full bar" grep -qx 'percent=92' "$FAKE_STATE/java.progress"
 	wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
@@ -754,14 +754,13 @@ test_print_exec_keeps_the_window_open_and_watches_the_launcher() {
 	wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
-# a command file the loader cannot write: it falls back to `gradle run`, and the window
-# is then told done (the client starts now), not left on "Starting".
+# A failed command write uses the Gradle fallback without claiming a window.
 test_print_exec_write_failure_falls_back_and_closes_the_window() {
 	two_plugins
 	make_fake_java
 	loader --plugins group-ironman --fast --no-prompt --print-exec "$T/no-such-dir/exec.cmd" </dev/null >"$T/out" 2>&1
 	check "fell back to gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
-	check "window told done" [ "$(progress_field state)" = done ]
+	check "Gradle handoff stays neutral" [ "$(progress_field state)" = handoff ]
 	wait_for 15 test ! -e "$RL/dev-loader/pid"
 }
 
@@ -782,7 +781,8 @@ test_progress_flag_gives_window_without_exec() {
 	wait_for 5 test -s "$FAKE_STATE/progress.calls"
 	check "window started" [ -s "$FAKE_STATE/progress.calls" ]
 	check "client still started by gradle run" grep -q 'run --args' "$FAKE_STATE/gradle.log"
-	check "window told it is done before gradle run" grep -qx 'state=done' "$RL/dev-loader/progress"
+	check "window handed off to Gradle" grep -qx 'state=handoff' "$RL/dev-loader/progress"
+	check "never claimed detection" lacks "$(cat "$FAKE_STATE/progress.seen")" "state=done"
 }
 
 test_build_failure_shows_failing_plugin_and_log() {
@@ -798,7 +798,21 @@ test_build_failure_shows_failing_plugin_and_log() {
 	check "state=failed" [ "$(progress_field state)" = failed ]
 	check "names the failing plugin" contains "$(progress_field text)" "Combat Vitals"
 	check "points at the app log" [ "$(progress_field log)" = "$RL/dev-loader/app.log" ]
+	check "fresh terminal log names this failure" grep -q "Combat Vitals: build failed" "$(progress_field log)"
 	check "terminal gets the log path" contains "$(cat "$T/out")" "dev-loader: log: $RL/dev-loader/app.log"
+}
+
+test_terminal_failure_keeps_prior_log_intact() {
+	two_plugins
+	local dir="$RL/dev-loader" rc=0
+	mkdir -p "$dir"
+	printf '%s\n' "previous app session" > "$dir/app.log"
+	printf 'combat-vitals-plugin' > "$FAKE_STATE/jar-fail"
+	loader --plugins group-ironman,combat-vitals --fast --no-prompt --progress </dev/null >"$T/out" 2>&1 || rc=$?
+	check "failed" [ "$rc" != 0 ]
+	check "old log untouched" grep -qx 'previous app session' "$dir/app.log"
+	check "fresh error visible from window" grep -q 'Combat Vitals: build failed' "$(progress_field log)"
+	check "window and status agree" grep -Fq "$(progress_field log)" "$FAKE_STATE/progress.calls"
 }
 
 test_progress_timer_requires_the_original_process() {
