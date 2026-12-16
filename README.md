@@ -107,6 +107,7 @@ scripts/dev-loader.sh --keep-session    # see "RuneLite account" below
 scripts/dev-loader.sh --install-only --plugins combat-vitals,questpath
                                         # refresh the jars that stay in sideloaded-plugins, no client
 scripts/dev-loader.sh --no-publish-share   # don't copy the jars to the Windows share
+scripts/dev-loader.sh --no-test-set        # skip the test-session plugin overrides
 scripts/dev-loader.sh --debug              # pass --debug to RuneLite (off by default to avoid log flood)
 scripts/dev-loader.sh --no-perf            # disable Java Flight Recorder perf monitoring
 scripts/dev-loader.sh --perf-live          # also log per-plugin CPU share once a minute
@@ -227,6 +228,19 @@ value back. If the list changed during the session (you installed something
 in the dev client), your change is kept and only the removed slugs are added
 back. If the loader itself was killed, the next run restores first, or run
 `--restore` by hand.
+
+**Test-session plugin set.** Before launch, the loader also applies
+`scripts/test-session-plugins.conf` to every user profile under
+`~/.runelite/profiles2/` (never `$rsprofile`): turning noisy plugins off,
+keeping XP Tracker and every plugin loaded in this run on (key derived from
+each plugin's `@PluginDescriptor`), and unticking Shortest Path's sidebar
+panel. Every previous value — or `ABSENT` — is recorded to
+`~/.runelite/dev-loader/test-set-state.tsv` before writing, then restored
+byte-for-byte on client exit (deleting keys that were absent) or recovered on
+the next run / `--restore` after a crash. Pass `--no-test-set` to skip this, or
+`--dry-run` to preview every change without writing. See
+[docs/test-session-plugins.md](docs/test-session-plugins.md) for the full list
+and rationale.
 
 **RuneLite account.** The dev client runs with
 `--sessionfile dev-loader/session`, a session file of its own, so it is not
