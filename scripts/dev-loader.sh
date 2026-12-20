@@ -540,7 +540,13 @@ select_plugins() {
 	case "$MODE" in
 	all) picked=$all ;;
 	list) picked=$(printf '%s\n' "$all" | match_plugins "$PLUGIN_ARG") || exit 1 ;;
-	*) picked=$(printf '%s\n' "$all" | pick_with_fzf) || { say "nothing picked"; exit 0; } ;;
+	*)
+		# Checked here, not inside the pipeline: die in a subshell would be
+		# swallowed by the "nothing picked" exit 0 below and overwrite the
+		# failure with a cancellation.
+		command -v fzf >/dev/null 2>&1 || die "fzf is not installed; use --all or --plugins a,b"
+		picked=$(printf '%s\n' "$all" | pick_with_fzf) || { say "nothing picked"; exit 0; }
+		;;
 	esac
 	load_picks < <(printf '%s\n' "$picked")
 	[ "${#P_DIR[@]}" -gt 0 ] || { say "nothing picked"; exit 0; }

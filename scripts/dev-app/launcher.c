@@ -152,12 +152,23 @@ static void end_observation(void) {
 	pthread_mutex_unlock(&g_publish_lock);
 }
 
+static int query_window(void);
+
 /* The VM can exit during a write or between retries. Remember what the
  * watcher saw even if the filesystem never accepted its first report. */
 static void report_terminal(int seen) {
 	for (int attempt = 0; attempt < 3; attempt++) {
 		if (attempt) usleep(100000);
 		pthread_mutex_lock(&g_publish_lock);
+		/* A VM that fails at once can exit before the watcher's first query.
+		 * With no observation at all, look now: a missing window is a failure
+		 * the panel must show, an unavailable query is still not one. */
+		if (!seen && !g_window_seen && !g_observation_ended && !g_observed_absence) {
+			int result = query_window();
+			if (result > 0) g_window_seen = 1;
+			else if (result == 0) g_observed_absence = 1;
+			else g_observation_ended = 1;
+		}
 		if (!seen && !g_window_seen && (g_observation_ended || !g_observed_absence)) {
 			if (!g_observation_ended && !g_published) progress_retry("handoff", "Starting RuneLite");
 			pthread_mutex_unlock(&g_publish_lock);

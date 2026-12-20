@@ -189,6 +189,23 @@ static void exit_after_query(int absent, int unknown, const char *expected) {
 	assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/* Exit with no query ever made by the watcher (the JVM failed at once). */
+static void immediate_exit(int absent, int unknown, const char *expected) {
+	pid_t pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		probes = g_published = g_window_seen = g_observed_absence = g_observation_ended = 0;
+		hidden = absent;
+		unavailable = unknown;
+		assert(progress_write("building", "Starting RuneLite"));
+		at_exit_report();
+		expect_state(expected);
+		_exit(0);
+	}
+	int status;
+	assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 int main(int argc, char **argv) {
 	assert((argc == 2 || argc == 3) && chdir(argv[1]) == 0);
 	alarm(15); /* turn a stuck writer into a failed test */
@@ -233,6 +250,12 @@ int main(int argc, char **argv) {
 	exit_after_query(1, 1, "state=handoff\n");
 	exit_after_query(1, 0, "state=failed\n");
 	exit_after_query(0, 0, "state=done\n");
+	/* A JVM that dies before the watcher's first query leaves no observation at
+	 * all. The exit handler must look for itself: no window is a failure the
+	 * panel has to show, a query outage still is not. */
+	immediate_exit(1, 0, "state=failed\n");
+	immediate_exit(1, 1, "state=handoff\n");
+	immediate_exit(0, 0, "state=done\n");
 	/* The first empty observation must not outlive a subsequent query outage. */
 	hidden = 1;
 	assert(own_window_exists() == 0);

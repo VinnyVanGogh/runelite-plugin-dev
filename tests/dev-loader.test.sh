@@ -1090,6 +1090,25 @@ test_progress_cancel_and_quit_are_not_failure() {
 	check "no failure timer" [ ! -e "$FAKE_STATE/scheduled" ]
 }
 
+test_progress_missing_fzf_keeps_the_failure() {
+	make_unmerged_fixture
+	local out rc=0 d filtered="" bashbin
+	bashbin=$(command -v bash)
+	# The picker needs fzf. Without it the loader must say so and fail, not
+	# report a cancelled launch (the "nothing picked" exit 0 path).
+	local IFS=:
+	for d in $PATH; do
+		[ -x "$d/fzf" ] || filtered="${filtered:+$filtered:}$d"
+	done
+	IFS=$' \t\n'
+	out=$(unset -f fzf; PATH=$filtered "$bashbin" "$LOADER" --progress --fast </dev/null 2>&1) || rc=$?
+	check "missing fzf exits non-zero" [ "$rc" != 0 ]
+	check "missing fzf is named" contains "$out" "fzf is not installed"
+	check "panel state stays failed" [ "$(progress_field state)" = failed ]
+	check "panel keeps the real message" contains "$(progress_field text)" "fzf is not installed"
+	check "not reported as cancelled" lacks "$(progress_field text)" "cancelled"
+}
+
 test_progress_text_cannot_inject_lines() {
 	local f="$T/status"
 	# a plugin name is shown in the text: newlines in it must not add keys
